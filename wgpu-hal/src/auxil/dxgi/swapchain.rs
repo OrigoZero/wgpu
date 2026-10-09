@@ -212,6 +212,8 @@ pub(crate) fn surface_capabilities(
             | wgt::TextureUses::COPY_DST,
         present_modes,
         composite_alpha_modes,
+        transforms: vec![wgt::SurfaceTransform::Identity],
+        current_transform: wgt::SurfaceTransform::Identity,
     }
 }
 
