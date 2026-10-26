@@ -28,6 +28,15 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     /// Dynamic version of [CommandEncoder::reset_all]
     unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>);
 
+    /// Dynamic version of [CommandEncoder::sets_aside]
+    fn sets_aside(&self) -> bool;
+    /// Dynamic version of [CommandEncoder::set_aside_and_begin]
+    unsafe fn set_aside_and_begin(&mut self, label: Label) -> Result<(), DeviceError>;
+    /// Dynamic version of [CommandEncoder::swap_set_aside]
+    unsafe fn swap_set_aside(&mut self);
+    /// Dynamic version of [CommandEncoder::resume_set_aside]
+    unsafe fn resume_set_aside(&mut self);
+
     /// Dynamic version of [CommandEncoder::transition_buffers]
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]);
     /// Dynamic version of [CommandEncoder::transition_textures]
@@ -307,6 +316,22 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
 
     unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>) {
         unsafe { C::reset_all(self, command_buffers.into_iter().map(|cb| cb.unbox())) }
+    }
+
+    fn sets_aside(&self) -> bool {
+        C::sets_aside(self)
+    }
+
+    unsafe fn set_aside_and_begin(&mut self, label: Label) -> Result<(), DeviceError> {
+        unsafe { C::set_aside_and_begin(self, label) }
+    }
+
+    unsafe fn swap_set_aside(&mut self) {
+        unsafe { C::swap_set_aside(self) }
+    }
+
+    unsafe fn resume_set_aside(&mut self) {
+        unsafe { C::resume_set_aside(self) }
     }
 
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]) {
