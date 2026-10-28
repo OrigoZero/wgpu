@@ -113,6 +113,7 @@ define_lock_ranks! {
         DEVICE_TRACKERS,
         QUEUE_LIFE_TRACKER,
         BUFFER_BIND_GROUPS,
+        DEVICE_STAGING_POOL,
         DEVICE_TRACE,
         TEXTURE_BIND_GROUPS,
         TEXTURE_CLEAR_MODE,
@@ -124,6 +125,7 @@ define_lock_ranks! {
     // and SHARED_TRACKER_INDEX_ALLOCATOR_INNER to cover Texture::new.
     // We do not expect all of these to be exercised in CI.
     rank SURFACE_PRESENTATION "Surface::presentation" followed by {
+        DEVICE_STAGING_POOL,
         DEVICE_SNATCHABLE_LOCK,
         DEVICE_COMMAND_INDICES,
         QUEUE_PENDING_WRITES,
@@ -141,6 +143,7 @@ define_lock_ranks! {
     rank DEVICE_SNATCHABLE_LOCK "Device::snatchable_lock" followed by {
         BUFFER_MAP_STATE,
         COMMAND_BUFFER_DATA,
+        DEVICE_STAGING_POOL,
         DEVICE_COMMAND_INDICES,
         QUEUE_PENDING_WRITES,
         DEVICE_TRACKERS,
@@ -183,6 +186,7 @@ define_lock_ranks! {
         TLAS_REQUIRED_INTERSECTION_TYPES,
     }
     rank COMMAND_BUFFER_DATA "CommandBuffer::data" followed by {
+        DEVICE_STAGING_POOL,
         BUFFER_MAP_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
         BLAS_COMPACTION_STATE,
@@ -228,6 +232,7 @@ define_lock_ranks! {
     }
     rank BUFFER_MAP_STATE "Buffer::map_state" followed by {
         BUFFER_INITIALIZATION_STATUS,
+        DEVICE_STAGING_POOL,
         DEVICE_TRACE,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }
