@@ -197,6 +197,7 @@ define_lock_ranks! {
         COMMAND_ALLOCATOR_FREE_ENCODERS,
         BUFFER_INITIALIZATION_STATUS,
         TEXTURE_INITIALIZATION_STATUS,
+        DEVICE_STAGING_POOL,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }
     rank DEVICE_TRACKERS "Device::trackers" followed by {
@@ -216,6 +217,7 @@ define_lock_ranks! {
         BUFFER_INITIALIZATION_STATUS,
         BUFFER_POOL,
         DEVICE_DEFERRED_DESTROY,
+        DEVICE_STAGING_POOL,
         DEVICE_TRACE,
         RESOURCE_POOL_INNER,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
@@ -246,6 +248,7 @@ define_lock_ranks! {
     rank BUFFER_POOL "BufferPool::buffers" followed by { }
     rank DEVICE_DEFERRED_DESTROY "Device::deferred_destroy" followed by { }
     rank DEVICE_LOST_CLOSURE "Device::device_lost_closure" followed by { }
+    rank DEVICE_STAGING_POOL "StagingPool::free" followed by { }
     rank DEVICE_TRACE "Device::trace" followed by { }
     rank DEVICE_USAGE_SCOPES "Device::usage_scopes" followed by { }
     rank QUERY_SET_INITIALIZED_SLOTS "QuerySet::initialized_slots" followed by { }

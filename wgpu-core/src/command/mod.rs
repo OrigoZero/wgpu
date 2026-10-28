@@ -84,7 +84,7 @@ pub(crate) use self::{
     },
 };
 
-pub(crate) use allocator::CommandAllocator;
+pub(crate) use allocator::{CommandAllocator, TrimmedStack};
 
 /// cbindgen:ignore
 pub use self::{
