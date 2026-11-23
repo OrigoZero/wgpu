@@ -70,6 +70,10 @@ impl Device {
             self.require_features(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)?;
         }
 
+        let mut blas_desc = blas_desc.clone();
+        blas_desc.flags |= update_flags(blas_desc.update_mode);
+        let blas_desc = &blas_desc;
+
         let size_info = match &sizes {
             wgt::BlasGeometrySizeDescriptors::Triangles { descriptors } => {
                 if descriptors.len() as u32 > self.limits.max_blas_geometry_count {
@@ -242,6 +246,8 @@ impl Device {
             tracking_data: TrackingData::new(self.tracker_indices.blas_s.clone()),
             compaction_buffer,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
+            build_state: Mutex::new(rank::BLAS_BUILD_STATE, Default::default()),
+            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -296,6 +302,10 @@ impl Device {
             self.require_features(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)?;
         }
 
+        let mut desc = desc.clone();
+        desc.flags |= update_flags(desc.update_mode);
+        let desc = &desc;
+
         let size_info = unsafe {
             self.raw().get_acceleration_structure_build_sizes(
                 &hal::GetAccelerationStructureBuildSizesDescriptor {
@@ -349,6 +359,14 @@ impl Device {
             update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
             dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
+            instances: Mutex::new(
+                rank::TLAS_INSTANCES,
+                crate::tlas_instances::TlasInstances::new(
+                    desc.max_instances,
+                    self.alignments.raw_tlas_instance_size,
+                ),
+            ),
+            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
             label: desc.label.to_string(),
             max_instance_count: desc.max_instances,
             tracking_data: TrackingData::new(self.tracker_indices.tlas_s.clone()),
@@ -612,5 +630,16 @@ impl Device {
         }
 
         Ok(pipeline)
+    }
+}
+
+/// The flags a structure of `update_mode` is built with besides the ones its
+/// descriptor names: one that prefers updates is built so it can be updated.
+fn update_flags(update_mode: wgt::AccelerationStructureUpdateMode) -> wgt::AccelerationStructureFlags {
+    match update_mode {
+        wgt::AccelerationStructureUpdateMode::Build => wgt::AccelerationStructureFlags::empty(),
+        wgt::AccelerationStructureUpdateMode::PreferUpdate => {
+            wgt::AccelerationStructureFlags::ALLOW_UPDATE
+        }
     }
 }

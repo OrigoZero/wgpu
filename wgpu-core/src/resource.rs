@@ -3701,6 +3701,19 @@ pub struct Blas {
     pub(crate) tracking_data: TrackingData,
     pub(crate) compaction_buffer: Option<ManuallyDrop<Box<dyn hal::DynBuffer>>>,
     pub(crate) compacted_state: Mutex<BlasCompactState>,
+    /// The shapes of the last encoded and the last submitted build.
+    pub(crate) build_state: Mutex<BlasBuildState>,
+    /// Set by `Blas::request_rebuild`: the next build builds the structure
+    /// whatever its update mode.
+    pub(crate) rebuild_requested: core::sync::atomic::AtomicBool,
+}
+
+/// The shapes of a BLAS's last encoded and last submitted build: an update
+/// reads the shape both of them read.
+#[derive(Debug, Default)]
+pub(crate) struct BlasBuildState {
+    pub encoded: Option<Arc<[crate::ray_tracing::GeometryShape]>>,
+    pub submitted: Option<Arc<[crate::ray_tracing::GeometryShape]>>,
 }
 
 impl Drop for Blas {
@@ -3741,6 +3754,14 @@ impl RawResourceAccess for Blas {
 }
 
 impl Blas {
+    /// Make the next build of the BLAS build it from its geometry, whatever
+    /// its update mode.
+    pub fn request_rebuild(&self) {
+        api_log!("Blas::request_rebuild {:?}", self.error_ident());
+        self.rebuild_requested
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn state(&self) -> Result<&BlasState, InvalidResourceError> {
         match &self.state {
             ResourceState::Valid(state) => Ok(state),
@@ -3772,6 +3793,8 @@ impl Blas {
             device,
             compaction_buffer: None,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
+            build_state: Mutex::new(rank::BLAS_BUILD_STATE, Default::default()),
+            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -3942,6 +3965,11 @@ pub struct Tlas {
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
     pub(crate) dependencies: RwLock<Vec<Arc<Blas>>>,
     pub(crate) max_intersection_index: RwLock<Option<u32>>,
+    /// Every instance the TLAS was given, and what its instance buffer holds.
+    pub(crate) instances: Mutex<crate::tlas_instances::TlasInstances>,
+    /// Set by `Tlas::request_rebuild`: the next build builds the structure
+    /// whatever its update mode.
+    pub(crate) rebuild_requested: core::sync::atomic::AtomicBool,
     /// The `label` from the descriptor used to create the resource.
     pub(crate) label: String,
     pub(crate) tracking_data: TrackingData,
@@ -3975,6 +4003,14 @@ impl Drop for Tlas {
 }
 
 impl Tlas {
+    /// Make the next build of the TLAS build it from its instances, whatever
+    /// its update mode.
+    pub fn request_rebuild(&self) {
+        api_log!("Tlas::request_rebuild {:?}", self.error_ident());
+        self.rebuild_requested
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn state(&self) -> Result<&TlasState, InvalidResourceError> {
         match &self.state {
             ResourceState::Valid(state) => Ok(state),
@@ -4007,6 +4043,11 @@ impl Tlas {
                 rank::TLAS_REQUIRED_INTERSECTION_TYPES,
                 Vec::new(),
             ),
+            instances: Mutex::new(
+                rank::TLAS_INSTANCES,
+                crate::tlas_instances::TlasInstances::new(0, 0),
+            ),
+            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
         })
     }
 }

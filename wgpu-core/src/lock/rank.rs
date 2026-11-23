@@ -108,6 +108,8 @@ define_lock_ranks! {
     // Non-leaf ranks, in topological order.
     rank INSTANCE_DEVICES "InstanceDevices" followed by {
         DEVICE_SCRATCH,
+        TLAS_INSTANCES,
+        BLAS_BUILD_STATE,
         DEVICE_SNATCHABLE_LOCK,
         DEVICE_COMMAND_INDICES,
         QUEUE_PENDING_WRITES,
@@ -151,6 +153,8 @@ define_lock_ranks! {
         QUEUE_LIFE_TRACKER,
         BLAS_COMPACTION_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
+        BLAS_BUILD_STATE,
+        TLAS_INSTANCES,
         DEVICE_SCRATCH,
         BUFFER_BIND_GROUPS,
         BUFFER_INITIALIZATION_STATUS,
@@ -168,6 +172,8 @@ define_lock_ranks! {
     rank DEVICE_COMMAND_INDICES "Device::command_indices" followed by {
         COMMAND_BUFFER_DATA,
         BUFFER_MAP_STATE,
+        BLAS_BUILD_STATE,
+        TLAS_INSTANCES,
         BUFFER_POOL,
         DEVICE_TRACKERS,
         QUEUE_PENDING_WRITES,
@@ -188,6 +194,8 @@ define_lock_ranks! {
         TLAS_REQUIRED_INTERSECTION_TYPES,
     }
     rank COMMAND_BUFFER_DATA "CommandBuffer::data" followed by {
+        TLAS_INSTANCES,
+        BLAS_BUILD_STATE,
         DEVICE_STAGING_POOL,
         BUFFER_MAP_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
@@ -252,6 +260,7 @@ define_lock_ranks! {
 
     // Leaf ranks reachable from the graph above, alphabetical.
     rank BLAS_BUILT_INDEX "Blas::built_index" followed by { }
+    rank BLAS_BUILD_STATE "Blas::build_state" followed by { }
     rank BUFFER_BIND_GROUPS "Buffer::bind_groups" followed by { }
     rank BUFFER_INITIALIZATION_STATUS "Buffer::initialization_status" followed by { }
     rank BUFFER_POOL "BufferPool::buffers" followed by { }
@@ -270,6 +279,7 @@ define_lock_ranks! {
     rank TEXTURE_VIEWS "Texture::views" followed by { }
     rank TLAS_MAX_INTERSECTION_IDX "Tlas::max_intersection_index" followed by { }
     rank TLAS_REQUIRED_INTERSECTION_TYPES "Tlas::required_intersection_types" followed by { }
+    rank TLAS_INSTANCES "Tlas::instances" followed by { }
 
     #[cfg(test)]
     rank PAWN "pawn" followed by { ROOK, BISHOP }

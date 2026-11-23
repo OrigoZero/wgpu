@@ -2148,9 +2148,17 @@ impl dispatch::BlasInterface for CoreBlas {
             }
         }
     }
+
+    fn request_rebuild(&self) {
+        self.wgpu_blas.request_rebuild();
+    }
 }
 
-impl dispatch::TlasInterface for CoreTlas {}
+impl dispatch::TlasInterface for CoreTlas {
+    fn request_rebuild(&self) {
+        self.wgpu_tlas.request_rebuild();
+    }
+}
 
 impl dispatch::QuerySetInterface for CoreQuerySet {
     fn destroy(&self) {
@@ -2505,18 +2513,19 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
 
         let tlas = tlas.into_iter().map(|e| {
             let instances = e
-                .instances
-                .iter()
-                .map(|instance: &Option<crate::TlasInstance>| {
-                    instance
-                        .as_ref()
-                        .map(|instance| wgc::ray_tracing::ArcTlasInstance {
+                .take_modified()
+                .into_iter()
+                .map(|index| {
+                    let instance = e.instances[index as usize].as_ref().map(|instance| {
+                        wgc::ray_tracing::ArcTlasInstance {
                             blas: instance.blas.as_core().wgpu_blas.clone(),
                             transform: instance.transform,
                             custom_data: instance.custom_data,
                             mask: instance.mask,
                             intersection_index: instance.intersection_index,
-                        })
+                        }
+                    });
+                    (index, instance)
                 })
                 .collect();
             wgc::ray_tracing::ArcTlasPackage {
