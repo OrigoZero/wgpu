@@ -107,6 +107,7 @@ macro_rules! define_lock_ranks {
 define_lock_ranks! {
     // Non-leaf ranks, in topological order.
     rank INSTANCE_DEVICES "InstanceDevices" followed by {
+        DEVICE_SCRATCH,
         DEVICE_SNATCHABLE_LOCK,
         DEVICE_COMMAND_INDICES,
         QUEUE_PENDING_WRITES,
@@ -150,6 +151,7 @@ define_lock_ranks! {
         QUEUE_LIFE_TRACKER,
         BLAS_COMPACTION_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
+        DEVICE_SCRATCH,
         BUFFER_BIND_GROUPS,
         BUFFER_INITIALIZATION_STATUS,
         BUFFER_POOL,
@@ -196,6 +198,7 @@ define_lock_ranks! {
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }
     rank QUEUE_PENDING_WRITES "Queue::pending_writes" followed by {
+        DEVICE_SCRATCH,
         BUFFER_MAP_STATE,
         DEVICE_TRACKERS,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
@@ -216,6 +219,7 @@ define_lock_ranks! {
     }
     rank QUEUE_LIFE_TRACKER "Queue::life_tracker" followed by {
         BLAS_COMPACTION_STATE,
+        DEVICE_SCRATCH,
         BUFFER_MAP_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
         BUFFER_INITIALIZATION_STATUS,
@@ -253,6 +257,7 @@ define_lock_ranks! {
     rank BUFFER_POOL "BufferPool::buffers" followed by { }
     rank DEVICE_DEFERRED_DESTROY "Device::deferred_destroy" followed by { }
     rank DEVICE_LOST_CLOSURE "Device::device_lost_closure" followed by { }
+    rank DEVICE_SCRATCH "Device::scratch" followed by { }
     rank DEVICE_STAGING_POOL "StagingPool::free" followed by { }
     rank DEVICE_TRACE "Device::trace" followed by { }
     rank DEVICE_USAGE_SCOPES "Device::usage_scopes" followed by { }
