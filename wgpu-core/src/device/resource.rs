@@ -317,6 +317,7 @@ pub struct Device {
     /// This closures were created in [`Buffer::drop`] where we do not run them to prevent locking problems.
     pub(crate) deferred_buffer_map_pending_closures: DeferredBufferMapPendingClosures,
     pub(crate) usage_scopes: UsageScopePool,
+    pub(crate) pass_trackers: crate::track::PassTrackerPool,
     pub(crate) indirect_validation: Option<crate::indirect_validation::IndirectValidation>,
     // Optional so that we can late-initialize this after the queue is created.
     pub(crate) timestamp_normalizer: OnceCell<crate::timestamp_normalization::TimestampNormalizer>,
@@ -355,6 +356,9 @@ const _: () = {
             empty_bgl,
             label,
             command_allocator,
+            staging_pool,
+            scratch_pool,
+            counters,
             command_indices,
             last_successful_submission_index,
             fence,
@@ -375,6 +379,7 @@ const _: () = {
             deferred_destroy,
             deferred_buffer_map_pending_closures,
             usage_scopes,
+            pass_trackers,
             indirect_validation,
             timestamp_normalizer,
             default_external_texture_params_buffer,
@@ -388,6 +393,9 @@ const _: () = {
         _check_bound(empty_bgl);
         _check_bound(label);
         _check_bound(command_allocator);
+        _check_bound(staging_pool);
+        _check_bound(scratch_pool);
+        _check_bound(counters);
         _check_bound(command_indices);
         _check_bound(last_successful_submission_index);
         _check_bound(fence);
@@ -408,6 +416,7 @@ const _: () = {
         _check_bound(deferred_destroy);
         _check_bound(deferred_buffer_map_pending_closures);
         _check_bound(usage_scopes);
+        _check_bound(pass_trackers);
         _check_bound(indirect_validation);
         _check_bound(timestamp_normalizer);
         _check_bound(default_external_texture_params_buffer);
@@ -746,6 +755,7 @@ impl Device {
                 instance_flags,
                 deferred_destroy: Mutex::new(rank::DEVICE_DEFERRED_DESTROY, Vec::new()),
                 usage_scopes: Mutex::new(rank::DEVICE_USAGE_SCOPES, Default::default()),
+                pass_trackers: Mutex::new(rank::DEVICE_PASS_TRACKERS, Vec::new()),
                 timestamp_normalizer: OnceCell::new(),
                 indirect_validation,
                 deferred_buffer_map_pending_closures: DeferredBufferMapPendingClosures::new(),
