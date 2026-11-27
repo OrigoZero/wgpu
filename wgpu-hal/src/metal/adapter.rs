@@ -27,11 +27,11 @@ use super::{OsFeatures, TimestampQuerySupport};
 /// at runtime but doesn't declare the methods in its class. See
 /// <https://github.com/gfx-rs/wgpu/issues/10028>.
 #[cfg(debug_assertions)]
-fn is_valid_objc_call(device: &ProtocolObject<dyn MTLDevice>, sel: Sel) -> bool {
+pub(super) fn is_valid_objc_call(device: &ProtocolObject<dyn MTLDevice>, sel: Sel) -> bool {
     objc2::runtime::AnyObject::class(device.as_ref()).responds_to(sel)
 }
 #[cfg(not(debug_assertions))]
-fn is_valid_objc_call(_device: &ProtocolObject<dyn MTLDevice>, _sel: Sel) -> bool {
+pub(super) fn is_valid_objc_call(_device: &ProtocolObject<dyn MTLDevice>, _sel: Sel) -> bool {
     true
 }
 
