@@ -1667,6 +1667,10 @@ impl dispatch::DeviceInterface for CoreDevice {
         self.wgpu_device.generate_allocator_report()
     }
 
+    fn memory_budget(&self) -> Result<wgt::MemoryBudgetReport, wgt::MemoryBudgetUnavailable> {
+        self.wgpu_device.memory_budget()
+    }
+
     fn destroy(&self) {
         self.wgpu_device.destroy();
     }
