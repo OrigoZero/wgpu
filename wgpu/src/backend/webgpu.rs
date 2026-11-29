@@ -3728,6 +3728,11 @@ impl dispatch::CommandEncoderInterface for WebCommandEncoder {
             mapped_desc.set_timestamp_writes(&writes);
         }
 
+        if let Some(query_set) = desc.occlusion_query_set {
+            recorded.query_set(query_set.inner.as_webgpu());
+            mapped_desc.set_occlusion_query_set(&query_set.inner.as_webgpu().inner);
+        }
+
         drop(recorded);
         let render_pass = self.inner.begin_render_pass(&mapped_desc).unwrap();
 
