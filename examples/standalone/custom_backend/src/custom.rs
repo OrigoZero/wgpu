@@ -84,6 +84,10 @@ impl AdapterInterface for CustomAdapter {
         Vec::new()
     }
 
+    fn ray_tracing_invocation_reorder_mode(&self) -> wgpu::RayTracingInvocationReorderMode {
+        wgpu::RayTracingInvocationReorderMode::None
+    }
+
     fn is_surface_supported(&self, _surface: &DispatchSurface) -> bool {
         unimplemented!()
     }
@@ -128,7 +132,15 @@ impl DeviceInterface for CustomDevice {
         unimplemented!()
     }
 
+    fn is_surface_supported(&self, _surface: &DispatchSurface) -> bool {
+        unimplemented!()
+    }
+
     fn adapter_info(&self) -> wgpu::AdapterInfo {
+        unimplemented!()
+    }
+
+    fn queue(&self) -> DispatchQueue {
         unimplemented!()
     }
 
@@ -189,6 +201,13 @@ impl DeviceInterface for CustomDevice {
     ) -> wgpu::custom::DispatchComputePipeline {
         let module = desc.module.as_custom::<CustomShaderModule>().unwrap();
         wgpu::custom::DispatchComputePipeline::custom(CustomComputePipeline(module.0.clone()))
+    }
+
+    fn create_ray_tracing_pipeline(
+        &self,
+        _desc: &wgpu::RayTracingPipelineDescriptor<'_>,
+    ) -> wgpu::custom::DispatchRayTracingPipeline {
+        unimplemented!()
     }
 
     fn create_render_pipeline_async(
@@ -357,7 +376,7 @@ impl QueueInterface for CustomQueue {
         &self,
         _buffer: &wgpu::custom::DispatchBuffer,
         _offset: wgpu::BufferAddress,
-        _staging_buffer: &wgpu::custom::DispatchQueueWriteBuffer,
+        _staging_buffer: wgpu::custom::DispatchQueueWriteBuffer,
     ) {
         unimplemented!()
     }
@@ -375,7 +394,7 @@ impl QueueInterface for CustomQueue {
     fn submit(
         &self,
         _command_buffers: &mut dyn Iterator<Item = wgpu::custom::DispatchCommandBuffer>,
-    ) -> u64 {
+    ) -> Option<u64> {
         unimplemented!()
     }
 

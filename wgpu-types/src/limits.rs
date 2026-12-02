@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(doc)]
 use crate::{Features, TextureFormat};
 
+use crate::link_to_wgpu_item;
+
 /// Invoke a macro for each of the limits.
 ///
 /// The supplied macro should take two arguments. The first is a limit name, as
@@ -35,7 +37,11 @@ macro_rules! with_limits {
         $macro_name!(max_sampled_textures_per_shader_stage, Ordering::Less);
         $macro_name!(max_samplers_per_shader_stage, Ordering::Less);
         $macro_name!(max_storage_buffers_per_shader_stage, Ordering::Less);
+        $macro_name!(max_storage_buffers_in_vertex_stage, Ordering::Less);
+        $macro_name!(max_storage_buffers_in_fragment_stage, Ordering::Less);
         $macro_name!(max_storage_textures_per_shader_stage, Ordering::Less);
+        $macro_name!(max_storage_textures_in_vertex_stage, Ordering::Less);
+        $macro_name!(max_storage_textures_in_fragment_stage, Ordering::Less);
         $macro_name!(max_uniform_buffers_per_shader_stage, Ordering::Less);
         $macro_name!(max_binding_array_elements_per_shader_stage, Ordering::Less);
         $macro_name!(
@@ -132,6 +138,8 @@ macro_rules! with_limits {
 ///
 /// [`downlevel_defaults()`]: Limits::downlevel_defaults
 #[repr(C)]
+// Even though this type is simple, it is not copy because it is large.
+// https://rust-lang.github.io/rust-clippy/master/#large_types_passed_by_value
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
@@ -169,8 +177,32 @@ pub struct Limits {
     pub max_samplers_per_shader_stage: u32,
     /// Amount of storage buffers visible in a single shader stage. Defaults to 8. Higher is "better".
     pub max_storage_buffers_per_shader_stage: u32,
+    /// Amount of storage buffers visible in a vertex shader stage. Defaults to 8. Higher is "better".
+    ///
+    /// Outside of compat mode (which is not implemented, see
+    /// <https://github.com/gfx-rs/wgpu/issues/8124>), this is set to the value of
+    /// `max_storage_buffers_per_shader_stage`.
+    pub max_storage_buffers_in_vertex_stage: u32,
+    /// Amount of storage buffers visible in a fragment shader stage. Defaults to 8. Higher is "better".
+    ///
+    /// Outside of compat mode (which is not implemented, see
+    /// <https://github.com/gfx-rs/wgpu/issues/8124>), this is set to the value of
+    /// `max_storage_buffers_per_shader_stage`.
+    pub max_storage_buffers_in_fragment_stage: u32,
     /// Amount of storage textures visible in a single shader stage. Defaults to 4. Higher is "better".
     pub max_storage_textures_per_shader_stage: u32,
+    /// Amount of storage textures visible in a vertex shader stage. Defaults to 4. Higher is "better".
+    ///
+    /// Outside of compat mode (which is not implemented, see
+    /// <https://github.com/gfx-rs/wgpu/issues/8124>), this is set to the value of
+    /// `max_storage_textures_per_shader_stage`.
+    pub max_storage_textures_in_vertex_stage: u32,
+    /// Amount of storage textures visible in a fragment shader stage. Defaults to 4. Higher is "better".
+    ///
+    /// Outside of compat mode (which is not implemented, see
+    /// <https://github.com/gfx-rs/wgpu/issues/8124>), this is set to the value of
+    /// `max_storage_textures_per_shader_stage`.
+    pub max_storage_textures_in_fragment_stage: u32,
     /// Amount of uniform buffers visible in a single shader stage. Defaults to 12. Higher is "better".
     pub max_uniform_buffers_per_shader_stage: u32,
     /// Amount of individual resources within binding arrays that can be accessed in a single shader stage. Applies
@@ -330,14 +362,10 @@ pub struct Limits {
     /// The maximum total number (`x*y*z`) of rays able to be dispatched by a trace rays call in a ray
     /// tracing pass. Requesting more than 0 during device creation only makes sense if [`Features::EXPERIMENTAL_RAY_TRACING_PIPELINES`]
     /// is enabled.
-    ///
-    /// Currently only affects wgpu-hal
     pub max_ray_dispatch_count: u32,
     /// The maximum number that one can pass into a ray tracing pipeline creation to be the maximum ray
     /// recursion depth. (the maximum of the max ray recursion depth) Requesting more than 0 during device
     /// creation only makes sense if [`Features::EXPERIMENTAL_RAY_TRACING_PIPELINES`] is enabled.
-    ///
-    /// Currently only affects wgpu-hal
     pub max_ray_recursion_depth: u32,
 }
 
@@ -367,7 +395,11 @@ impl Limits {
     ///     max_sampled_textures_per_shader_stage: 16,
     ///     max_samplers_per_shader_stage: 16,
     ///     max_storage_buffers_per_shader_stage: 8,
+    ///     max_storage_buffers_in_vertex_stage: 8,
+    ///     max_storage_buffers_in_fragment_stage: 8,
     ///     max_storage_textures_per_shader_stage: 4,
+    ///     max_storage_textures_in_vertex_stage: 4,
+    ///     max_storage_textures_in_fragment_stage: 4,
     ///     max_uniform_buffers_per_shader_stage: 12,
     ///     max_binding_array_elements_per_shader_stage: 0,
     ///     max_binding_array_acceleration_structure_elements_per_shader_stage: 0,
@@ -432,7 +464,11 @@ impl Limits {
             max_sampled_textures_per_shader_stage: 16,
             max_samplers_per_shader_stage: 16,
             max_storage_buffers_per_shader_stage: 8,
+            max_storage_buffers_in_vertex_stage: 8,
+            max_storage_buffers_in_fragment_stage: 8,
             max_storage_textures_per_shader_stage: 4,
+            max_storage_textures_in_vertex_stage: 4,
+            max_storage_textures_in_fragment_stage: 4,
             max_uniform_buffers_per_shader_stage: 12,
             max_binding_array_elements_per_shader_stage: 0,
             max_binding_array_acceleration_structure_elements_per_shader_stage: 0,
@@ -502,7 +538,11 @@ impl Limits {
     ///     max_sampled_textures_per_shader_stage: 16,
     ///     max_samplers_per_shader_stage: 16,
     ///     max_storage_buffers_per_shader_stage: 4, // *
+    ///     max_storage_buffers_in_vertex_stage: 4, // *
+    ///     max_storage_buffers_in_fragment_stage: 4, // *
     ///     max_storage_textures_per_shader_stage: 4,
+    ///     max_storage_textures_in_vertex_stage: 4,
+    ///     max_storage_textures_in_fragment_stage: 4,
     ///     max_uniform_buffers_per_shader_stage: 12,
     ///     max_binding_array_elements_per_shader_stage: 0,
     ///     max_binding_array_acceleration_structure_elements_per_shader_stage: 0,
@@ -560,6 +600,8 @@ impl Limits {
             max_texture_dimension_2d: 2048,
             max_texture_dimension_3d: 256,
             max_storage_buffers_per_shader_stage: 4,
+            max_storage_buffers_in_vertex_stage: 4,
+            max_storage_buffers_in_fragment_stage: 4,
             max_uniform_buffer_binding_size: 16 << 10, // (16 KiB)
             max_inter_stage_shader_variables: 15,
             max_color_attachments: 4,
@@ -589,7 +631,11 @@ impl Limits {
     ///     max_sampled_textures_per_shader_stage: 16,
     ///     max_samplers_per_shader_stage: 16,
     ///     max_storage_buffers_per_shader_stage: 0, // * +
+    ///     max_storage_buffers_in_vertex_stage: 0, // * +
+    ///     max_storage_buffers_in_fragment_stage: 0, // * +
     ///     max_storage_textures_per_shader_stage: 0, // +
+    ///     max_storage_textures_in_vertex_stage: 0, // +
+    ///     max_storage_textures_in_fragment_stage: 0, // +
     ///     max_uniform_buffers_per_shader_stage: 11, // +
     ///     max_binding_array_elements_per_shader_stage: 0,
     ///     max_binding_array_acceleration_structure_elements_per_shader_stage: 0,
@@ -645,7 +691,11 @@ impl Limits {
         Self {
             max_uniform_buffers_per_shader_stage: 11,
             max_storage_buffers_per_shader_stage: 0,
+            max_storage_buffers_in_vertex_stage: 0,
+            max_storage_buffers_in_fragment_stage: 0,
             max_storage_textures_per_shader_stage: 0,
+            max_storage_textures_in_vertex_stage: 0,
+            max_storage_textures_in_fragment_stage: 0,
             max_dynamic_storage_buffers_per_pipeline_layout: 0,
             max_storage_buffer_binding_size: 0,
             max_vertex_buffer_array_stride: 255,
@@ -693,7 +743,11 @@ impl Limits {
             max_sampled_textures_per_shader_stage: ALLOC_MAX_U32,
             max_samplers_per_shader_stage: ALLOC_MAX_U32,
             max_storage_buffers_per_shader_stage: ALLOC_MAX_U32,
+            max_storage_buffers_in_vertex_stage: ALLOC_MAX_U32,
+            max_storage_buffers_in_fragment_stage: ALLOC_MAX_U32,
             max_storage_textures_per_shader_stage: ALLOC_MAX_U32,
+            max_storage_textures_in_vertex_stage: ALLOC_MAX_U32,
+            max_storage_textures_in_fragment_stage: ALLOC_MAX_U32,
             max_uniform_buffers_per_shader_stage: ALLOC_MAX_U32,
             max_binding_array_elements_per_shader_stage: ALLOC_MAX_U32,
             max_binding_array_sampler_elements_per_shader_stage: ALLOC_MAX_U32,
@@ -961,7 +1015,11 @@ impl Limits {
             max_sampled_textures_per_shader_stage: _,
             max_samplers_per_shader_stage: _,
             max_storage_buffers_per_shader_stage: _,
+            max_storage_buffers_in_vertex_stage: _,
+            max_storage_buffers_in_fragment_stage: _,
             max_storage_textures_per_shader_stage: _,
+            max_storage_textures_in_vertex_stage: _,
+            max_storage_textures_in_fragment_stage: _,
             max_uniform_buffers_per_shader_stage: _,
             max_uniform_buffer_binding_size: _,
             max_storage_buffer_binding_size: _,
@@ -1037,16 +1095,9 @@ impl Limits {
 
 /// Represents the sets of additional limits on an adapter,
 /// which take place when running on downlevel backends.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DownlevelLimits {}
-
-#[allow(clippy::derivable_impls)]
-impl Default for DownlevelLimits {
-    fn default() -> Self {
-        DownlevelLimits {}
-    }
-}
 
 /// Lists various ways the underlying platform does not conform to the WebGPU standard.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1187,7 +1238,6 @@ bitflags::bitflags! {
         const VIEW_FORMATS = 1 << 19;
 
         /// With this feature not present, there are the following restrictions on `Queue::copy_external_image_to_texture`:
-        /// - The source must not be [`web_sys::OffscreenCanvas`]
         /// - [`CopyExternalImageSourceInfo::origin`] must be zero.
         /// - [`CopyExternalImageDestInfo::color_space`] must be srgb.
         /// - If the source is an [`web_sys::ImageBitmap`]:
@@ -1220,12 +1270,6 @@ bitflags::bitflags! {
         /// - GL ES / WebGL
         const NONBLOCKING_QUERY_RESOLVE = 1 << 22;
 
-        /// Allows shaders to use `quantizeToF16`, `pack2x16float`, and `unpack2x16float`, which
-        /// operate on `f16`-precision values stored in `f32`s.
-        ///
-        /// Not supported by Vulkan on Mesa when [`Features::SHADER_F16`] is absent.
-        const SHADER_F16_IN_F32 = 1 << 23;
-
         /// Supports features introduced in MSL 2.1.
         const MSL2_1 = 1 << 24;
 
@@ -1234,17 +1278,53 @@ bitflags::bitflags! {
         ///
         /// See <https://www.w3.org/TR/webgpu/#adapter-capability-guarantees>.
         const TEXTURE_COMPRESSION = 1 << 25;
+
+        /// Supports `@interpolate(linear)` (a.k.a. `noperspective`) on shader inter-stage
+        /// variables.
+        ///
+        /// GLSL ES has no `noperspective` qualifier, so the GLES backend only supports this
+        /// on desktop OpenGL, not on GLES/WebGL2.
+        const LINEAR_INTERPOLATION = 1 << 26;
+
+        /// Texture views used for bindings can have any `dimension` compatible with the texture.
+        ///
+        /// When this is not present:
+        /// - Texture views used for bindings must specify the same `dimension` as the
+        ///   `texture_binding_view_dimension` inferred/specified when creating the texture.
+        /// - If `texture_binding_view_dimension` is not specified, it will be inferred from the
+        ///   texture dimension and array layer count.
+        /// - `texture_binding_view_dimension` can only be `cube-array` if
+        ///   [`CUBE_ARRAY_TEXTURES`](Self::CUBE_ARRAY_TEXTURES) is supported, and the array
+        ///   layer count must then be a multiple of 6.
+        ///
+        /// See <https://gpuweb.github.io/gpuweb/#dom-gpudevice-createtexture>
+        const ARBITRARY_BINDING_VIEW_DIMENSIONS = 1 << 27;
+        // Free flag slot at 1 << 23
     }
 }
 
 impl DownlevelFlags {
-    /// All flags that indicate if the backend is WebGPU compliant
+    /// Returns the set of flags required for an adapter to be considered WebGPU compliant.
+    ///
+    /// The only downlevel flags that are not required on a compliant adapter are:
+    /// - [`Self::ANISOTROPIC_FILTERING`], because the filtering behavior is
+    ///   implementation-defined, so performing no filtering at all is allowed.
+    /// - [`Self::SURFACE_VIEW_FORMATS`], because [`Surface`] does not exactly
+    ///   correspond to a WebGPU canvas, and most users of `wgpu` desiring
+    ///   strict WebGPU compliance implement canvas view formats by means
+    ///   other than [`Surface`].
+    ///
+    #[doc = link_to_wgpu_item!(struct Surface)]
     #[must_use]
     pub const fn compliant() -> Self {
         // We use manual bit twiddling to make this a const fn as `Sub` and `.remove` aren't const
 
         // WebGPU doesn't actually require aniso
-        Self::from_bits_truncate(Self::all().bits() & !Self::ANISOTROPIC_FILTERING.bits())
+        // or surface view formats, which only apply to `wgpu::Surface`
+        Self::from_bits_truncate(
+            Self::all().bits()
+                & !(Self::ANISOTROPIC_FILTERING.bits() | Self::SURFACE_VIEW_FORMATS.bits()),
+        )
     }
 }
 

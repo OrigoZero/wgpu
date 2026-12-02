@@ -18,6 +18,46 @@ const ALLOCATION_GRANULARITY: u32 = 16;
 pub(super) const COMMAND_BUFFER_TRIM_WINDOW: u32 = 64;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
+/// The layout for `usage`. Identical to [`conv::derive_image_layout`] except that
+/// `TextureUses::PRESENT` is `GENERAL` for [`super::PresentTransition::ReleaseToExternal`]
+/// textures.
+fn barrier_image_layout(texture: &super::Texture, usage: wgt::TextureUses) -> vk::ImageLayout {
+    match (usage, texture.present_transition) {
+        (wgt::TextureUses::PRESENT, super::PresentTransition::ReleaseToExternal) => {
+            vk::ImageLayout::GENERAL
+        }
+        _ => conv::derive_image_layout(usage, texture.format),
+    }
+}
+
+/// The queue family ownership transfer that `usage` implies for `texture`: a release to
+/// `VK_QUEUE_FAMILY_EXTERNAL` on a transition to `PRESENT` and an acquire on a transition from
+/// `PRESENT`, for [`super::PresentTransition::ReleaseToExternal`] textures only.
+fn present_ownership_transfer(
+    texture: &super::Texture,
+    usage: &crate::StateTransition<wgt::TextureUses>,
+    family_index: u32,
+) -> Option<crate::QueueFamilyOwnershipTransfer> {
+    if texture.present_transition != super::PresentTransition::ReleaseToExternal {
+        return None;
+    }
+    let local = crate::QueueFamily::Explicit(family_index);
+    let external = crate::QueueFamily::External;
+    if usage.to == wgt::TextureUses::PRESENT {
+        Some(crate::QueueFamilyOwnershipTransfer {
+            src: local,
+            dst: external,
+        })
+    } else if usage.from == wgt::TextureUses::PRESENT {
+        Some(crate::QueueFamilyOwnershipTransfer {
+            src: external,
+            dst: local,
+        })
+    } else {
+        None
+    }
+}
+
 impl super::Texture {
     fn map_buffer_copies<T>(&self, regions: T) -> impl Iterator<Item = vk::BufferImageCopy>
     where
@@ -50,6 +90,20 @@ impl super::Texture {
 }
 
 impl super::CommandEncoder {
+    /// Like `write_timestamp`, but at `TOP_OF_PIPE`. Users may write a timestamp once before some
+    /// work and once after to measure time taken for that work. If `TOP_OF_PIPE` is not used the
+    /// driver is free to reorder the first timestamp to be after the work, defeating the point.
+    unsafe fn write_pass_begin_timestamp(&mut self, set: &super::QuerySet, index: u32) {
+        unsafe {
+            self.device.raw.cmd_write_timestamp(
+                self.active,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                set.raw,
+                index,
+            );
+        }
+    }
+
     fn write_pass_end_timestamp_if_requested(&mut self) {
         if let Some((query_set, index)) = self.end_of_pass_timer_query.take() {
             unsafe {
@@ -126,9 +180,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let raw = self.free.pop().unwrap();
         self.free_low_water = self.free_low_water.min(self.free.len());
 
-        // Set the name unconditionally, since there might be a
-        // previous name assigned to this.
-        unsafe { self.device.set_object_name(raw, label.unwrap_or_default()) };
+        if !self
+            .device
+            .instance
+            .flags
+            .contains(wgt::InstanceFlags::DISCARD_HAL_LABELS)
+        {
+            // Set the name even if it is empty, since there might be a
+            // previous name assigned to the command buffer.
+            unsafe { self.device.set_object_name(raw, label.unwrap_or_default()) };
+        }
 
         // Reset some state in case the last renderpass was never ended.
         self.rpass_debug_marker_active = false;
@@ -256,10 +317,18 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let mut any = false;
 
         for bar in barriers {
-            let (src_stage, src_access) = conv::map_buffer_usage_to_barrier(bar.usage.from);
+            let (src_stage, src_access) = conv::map_buffer_usage_to_barrier(
+                bar.usage.from,
+                self.device.queue_flags,
+                self.device.features,
+            );
             src_stages |= src_stage;
             src_accesses |= src_access;
-            let (dst_stage, dst_access) = conv::map_buffer_usage_to_barrier(bar.usage.to);
+            let (dst_stage, dst_access) = conv::map_buffer_usage_to_barrier(
+                bar.usage.to,
+                self.device.queue_flags,
+                self.device.features,
+            );
             dst_stages |= dst_stage;
             dst_accesses |= dst_access;
             any = true;
@@ -298,12 +367,43 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 bar.texture.format,
                 &self.device.private_caps,
             );
-            let (src_stage, src_access) = conv::map_texture_usage_to_barrier(bar.usage.from);
-            let src_layout = conv::derive_image_layout(bar.usage.from, bar.texture.format);
+            let (src_stage, src_access) = conv::map_texture_usage_to_barrier(
+                bar.usage.from,
+                self.device.queue_flags,
+                self.device.private_caps.store_op_none,
+                self.device.features,
+            );
+            let src_layout = barrier_image_layout(bar.texture, bar.usage.from);
             src_stages |= src_stage;
-            let (dst_stage, dst_access) = conv::map_texture_usage_to_barrier(bar.usage.to);
-            let dst_layout = conv::derive_image_layout(bar.usage.to, bar.texture.format);
+            let (dst_stage, dst_access) = conv::map_texture_usage_to_barrier(
+                bar.usage.to,
+                self.device.queue_flags,
+                self.device.private_caps.store_op_none,
+                self.device.features,
+            );
+            let dst_layout = barrier_image_layout(bar.texture, bar.usage.to);
             dst_stages |= dst_stage;
+
+            // Insert a queue family ownership transfer if the caller requested
+            // one (used for textures imported from external memory) or the
+            // present transition of the texture implies one. A transfer that
+            // the caller requested takes precedence. When there is no transfer, both
+            // indices are `QUEUE_FAMILY_IGNORED`, which the spec treats as
+            // "no transfer".
+            let present_transfer =
+                present_ownership_transfer(bar.texture, &bar.usage, self.device.family_index);
+            debug_assert!(
+                bar.queue_family_ownership_transfer.is_none() || present_transfer.is_none(),
+                "a caller-set queue family ownership transfer conflicts with the present transition transfer"
+            );
+            let (src_queue_family_index, dst_queue_family_index) =
+                match bar.queue_family_ownership_transfer.or(present_transfer) {
+                    Some(transfer) => (
+                        conv::map_queue_family(transfer.src),
+                        conv::map_queue_family(transfer.dst),
+                    ),
+                    None => (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED),
+                };
 
             vk_barriers.push(
                 vk::ImageMemoryBarrier::default()
@@ -312,7 +412,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     .src_access_mask(src_access)
                     .dst_access_mask(dst_access)
                     .old_layout(src_layout)
-                    .new_layout(dst_layout),
+                    .new_layout(dst_layout)
+                    .src_queue_family_index(src_queue_family_index)
+                    .dst_queue_family_index(dst_queue_family_index),
             );
         }
 
@@ -802,10 +904,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let (src_stage, src_access) = conv::map_acceleration_structure_usage_to_barrier(
             barrier.usage.from,
             self.device.features,
+            self.device.queue_flags,
         );
         let (dst_stage, dst_access) = conv::map_acceleration_structure_usage_to_barrier(
             barrier.usage.to,
             self.device.features,
+            self.device.queue_flags,
         );
 
         unsafe {
@@ -841,6 +945,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             depth_stencil: None,
             sample_count: desc.sample_count,
             multiview_mask: desc.multiview_mask,
+            depth_read_only: false,
+            stencil_read_only: false,
         };
         let mut fb_key = super::FramebufferKey {
             raw_pass: vk::RenderPass::null(),
@@ -887,6 +993,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             }
         }
         if let Some(ref ds) = desc.depth_stencil_attachment {
+            rp_key.depth_read_only = ds.depth_read_only;
+            rp_key.stencil_read_only = ds.stencil_read_only;
             vk_clear_values.push(vk::ClearValue {
                 depth_stencil: vk::ClearDepthStencilValue {
                     depth: ds.clear_value.0,
@@ -935,7 +1043,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if let Some(timestamp_writes) = desc.timestamp_writes.as_ref() {
             if let Some(index) = timestamp_writes.beginning_of_pass_write_index {
                 unsafe {
-                    self.write_timestamp(timestamp_writes.query_set, index);
+                    self.write_pass_begin_timestamp(timestamp_writes.query_set, index);
                 }
             }
             self.end_of_pass_timer_query = timestamp_writes
@@ -1046,7 +1154,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn set_index_buffer<'a>(
         &mut self,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
         format: wgt::IndexFormat,
     ) {
         unsafe {
@@ -1061,7 +1169,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn set_vertex_buffer<'a>(
         &mut self,
         index: u32,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
     ) {
         let vk_buffers = [binding.buffer.raw];
         let vk_offsets = [binding.offset];
@@ -1365,7 +1473,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if let Some(timestamp_writes) = desc.timestamp_writes.as_ref() {
             if let Some(index) = timestamp_writes.beginning_of_pass_write_index {
                 unsafe {
-                    self.write_timestamp(timestamp_writes.query_set, index);
+                    self.write_pass_begin_timestamp(timestamp_writes.query_set, index);
                 }
             }
             self.end_of_pass_timer_query = timestamp_writes
@@ -1537,10 +1645,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 }
 
-#[test]
-fn check_dst_image_layout() {
-    assert_eq!(
-        conv::derive_image_layout(wgt::TextureUses::COPY_DST, wgt::TextureFormat::Rgba8Unorm),
-        DST_IMAGE_LAYOUT
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_dst_image_layout() {
+        assert_eq!(
+            conv::derive_image_layout(wgt::TextureUses::COPY_DST, wgt::TextureFormat::Rgba8Unorm),
+            DST_IMAGE_LAYOUT
+        );
+    }
 }

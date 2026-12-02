@@ -14,12 +14,12 @@
 //!
 //! [`TlasPackage`]: crate::ray_tracing::TlasPackage
 
-use alloc::{sync::Arc, vec, vec::Vec};
-use core::ops::Range;
+use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
+use core::{hash::Hash, ops::Range};
 
 use crate::{
     ray_tracing::{TlasBuild, TlasShape},
-    resource::Blas,
+    resource::{Blas, TlasIntersectionType},
     FastHashMap,
 };
 
@@ -62,12 +62,28 @@ pub(crate) struct InstanceUpload {
     pub whole: bool,
 }
 
+/// One instance a TLAS is given: the bottom-level structure it places, the
+/// bytes the backend reads for it, its intersection index, and the
+/// intersection that index has to name in a ray tracing pipeline.
+pub(crate) struct Instance<'a, B, I> {
+    pub blas: Arc<B>,
+    pub bytes: &'a [u8],
+    pub intersection_index: u32,
+    pub intersection: I,
+}
+
 /// The instances of one TLAS. `B` is the bottom-level structure an instance
-/// places.
+/// places, `I` the intersection it requires of a ray tracing pipeline.
 #[derive(Debug)]
-pub(crate) struct TlasInstances<B = Blas> {
+pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     stride: usize,
     slots: Vec<Option<Arc<B>>>,
+    /// Each held instance's intersection index and required intersection.
+    intersections: Vec<Option<(u32, I)>>,
+    /// The intersection indices the instances hold, each with how many hold it.
+    intersection_indices: BTreeMap<u32, u32>,
+    /// The intersections the instances require, each with how many require it.
+    intersection_types: FastHashMap<I, u32>,
     bytes: Vec<u8>,
     versions: Vec<u32>,
     /// The instances the instance buffer of a submitted build does not hold
@@ -90,14 +106,19 @@ pub(crate) struct TlasInstances<B = Blas> {
     submitted_encode: u64,
 }
 
-impl<B> TlasInstances<B> {
+impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
     pub(crate) fn new(max_instances: u32, stride: u32) -> Self {
         let max = max_instances as usize;
         let mut slots = Vec::with_capacity(max);
         slots.resize_with(max, || None);
+        let mut intersections = Vec::with_capacity(max);
+        intersections.resize_with(max, || None);
         Self {
             stride: stride as usize,
             slots,
+            intersections,
+            intersection_indices: BTreeMap::new(),
+            intersection_types: FastHashMap::default(),
             bytes: vec![0; max * stride as usize],
             versions: vec![0; max],
             pending: Vec::new(),
@@ -118,13 +139,27 @@ impl<B> TlasInstances<B> {
         self.active
     }
 
-    /// Hold `instance` at `index`: the structure it places and the bytes the
-    /// backend reads for it, or nothing.
-    pub(crate) fn set(&mut self, index: u32, instance: Option<(Arc<B>, &[u8])>) {
+    /// Hold `instance` at `index`, or nothing.
+    pub(crate) fn set(&mut self, index: u32, instance: Option<Instance<'_, B, I>>) {
         let i = index as usize;
         let old = self.slots[i].take();
+        if let Some((old_index, old_type)) = self.intersections[i].take() {
+            count_down_index(&mut self.intersection_indices, old_index);
+            count_down_type(&mut self.intersection_types, &old_type);
+        }
+        if let Some(instance) = &instance {
+            *self
+                .intersection_indices
+                .entry(instance.intersection_index)
+                .or_insert(0) += 1;
+            *self
+                .intersection_types
+                .entry(instance.intersection)
+                .or_insert(0) += 1;
+            self.intersections[i] = Some((instance.intersection_index, instance.intersection));
+        }
         let same_structure = match (&old, &instance) {
-            (Some(a), Some((b, _))) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => Arc::ptr_eq(a, &b.blas),
             (None, None) => true,
             _ => false,
         };
@@ -139,10 +174,10 @@ impl<B> TlasInstances<B> {
                     }
                 }
             }
-            if let Some((blas, _)) = &instance {
+            if let Some(instance) = &instance {
                 self.refs
-                    .entry(Arc::as_ptr(blas) as usize)
-                    .or_insert_with(|| (blas.clone(), 0))
+                    .entry(Arc::as_ptr(&instance.blas) as usize)
+                    .or_insert_with(|| (instance.blas.clone(), 0))
                     .1 += 1;
             }
         }
@@ -152,9 +187,9 @@ impl<B> TlasInstances<B> {
             _ => {}
         }
         match instance {
-            Some((blas, bytes)) => {
-                self.bytes[i * self.stride..(i + 1) * self.stride].copy_from_slice(bytes);
-                self.slots[i] = Some(blas);
+            Some(instance) => {
+                self.bytes[i * self.stride..(i + 1) * self.stride].copy_from_slice(instance.bytes);
+                self.slots[i] = Some(instance.blas);
                 self.end = self.end.max(index + 1);
             }
             None => {
@@ -173,6 +208,18 @@ impl<B> TlasInstances<B> {
     /// The structures the instances place, each once.
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = &Arc<B>> {
         self.refs.values().map(|(blas, _)| blas)
+    }
+
+    /// The highest intersection index an instance holds, or `None` for a TLAS
+    /// holding no instance.
+    pub(crate) fn max_intersection_index(&self) -> Option<u32> {
+        self.intersection_indices.keys().next_back().copied()
+    }
+
+    /// The intersections the instances require of a ray tracing pipeline,
+    /// each once.
+    pub(crate) fn required_intersection_types(&self) -> impl Iterator<Item = I> + '_ {
+        self.intersection_types.keys().copied()
     }
 
     /// Start encoding a build: which build it is, the shape it builds, and
@@ -294,6 +341,26 @@ impl<B> TlasInstances<B> {
     }
 }
 
+/// Take one holder of intersection index `key`, and the index once none holds it.
+fn count_down_index(counts: &mut BTreeMap<u32, u32>, key: u32) {
+    if let Some(count) = counts.get_mut(&key) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&key);
+        }
+    }
+}
+
+/// Take one holder of intersection `key`, and the intersection once none holds it.
+fn count_down_type<K: Eq + Hash>(counts: &mut FastHashMap<K, u32>, key: &K) {
+    if let Some(count) = counts.get_mut(key) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,8 +369,18 @@ mod tests {
         [v; 4]
     }
 
+    /// An instance of `blas` holding `bytes`, at intersection index 0.
+    fn inst<'a>(blas: &Arc<u32>, bytes: &'a [u8]) -> Option<Instance<'a, u32, u8>> {
+        Some(Instance {
+            blas: blas.clone(),
+            bytes,
+            intersection_index: 0,
+            intersection: 0,
+        })
+    }
+
     /// Encode a build and submit it at once, as a frame does.
-    fn build(t: &mut TlasInstances<u32>, prefer_update: bool) -> (InstanceUpload, bool) {
+    fn build(t: &mut TlasInstances<u32, u8>, prefer_update: bool) -> (InstanceUpload, bool) {
         let (encode_index, shape, update) = t.begin_encode(prefer_update);
         let upload = t.upload();
         assert!(t.submitted(SubmittedBuild {
@@ -319,16 +396,16 @@ mod tests {
     #[test]
     fn a_build_writes_only_the_instances_changed_since_the_last() {
         let blas = Arc::new(0u32);
-        let mut t = TlasInstances::<u32>::new(8, 4);
+        let mut t = TlasInstances::<u32, u8>::new(8, 4);
         for i in 0..6 {
-            t.set(i, Some((blas.clone(), &bytes(i as u8))));
+            t.set(i, inst(&blas, &bytes(i as u8)));
         }
         let (first, _) = build(&mut t, true);
         assert_eq!(first.bytes.len(), 24, "the first build writes every instance");
 
-        t.set(1, Some((blas.clone(), &bytes(10))));
-        t.set(2, Some((blas.clone(), &bytes(11))));
-        t.set(4, Some((blas.clone(), &bytes(12))));
+        t.set(1, inst(&blas, &bytes(10)));
+        t.set(2, inst(&blas, &bytes(11)));
+        t.set(4, inst(&blas, &bytes(12)));
         let (second, updated) = build(&mut t, true);
         assert!(updated, "moved transforms over the same structures update");
         assert_eq!(second.bytes, [10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12]);
@@ -343,17 +420,17 @@ mod tests {
     fn another_structure_or_count_builds_afresh() {
         let a = Arc::new(0u32);
         let b = Arc::new(1u32);
-        let mut t = TlasInstances::<u32>::new(4, 4);
-        t.set(0, Some((a.clone(), &bytes(0))));
-        t.set(1, Some((a.clone(), &bytes(1))));
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        t.set(0, inst(&a, &bytes(0)));
+        t.set(1, inst(&a, &bytes(1)));
         assert!(!build(&mut t, true).1, "the first build builds");
-        t.set(1, Some((b.clone(), &bytes(1))));
+        t.set(1, inst(&b, &bytes(1)));
         assert!(!build(&mut t, true).1, "an instance placing another structure builds");
-        t.set(2, Some((b.clone(), &bytes(2))));
+        t.set(2, inst(&b, &bytes(2)));
         assert!(!build(&mut t, true).1, "another instance count builds");
-        t.set(2, Some((b.clone(), &bytes(3))));
+        t.set(2, inst(&b, &bytes(3)));
         assert!(build(&mut t, true).1, "a moved instance updates");
-        t.set(2, Some((b.clone(), &bytes(4))));
+        t.set(2, inst(&b, &bytes(4)));
         assert!(!build(&mut t, false).1, "a structure that prefers builds builds");
         assert_eq!(t.dependencies().count(), 2);
     }
@@ -361,9 +438,9 @@ mod tests {
     #[test]
     fn a_tlas_with_gaps_is_written_packed_and_whole() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32>::new(4, 4);
-        t.set(0, Some((a.clone(), &bytes(0))));
-        t.set(2, Some((a.clone(), &bytes(2))));
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        t.set(0, inst(&a, &bytes(0)));
+        t.set(2, inst(&a, &bytes(2)));
         let (packed, _) = build(&mut t, true);
         assert!(packed.whole);
         assert_eq!(packed.bytes, [0, 0, 0, 0, 2, 2, 2, 2]);
@@ -371,12 +448,12 @@ mod tests {
 
         // Filling the gap puts every instance back at its index, which the
         // packed buffer did not hold: the build writes the whole buffer.
-        t.set(1, Some((a.clone(), &bytes(1))));
+        t.set(1, inst(&a, &bytes(1)));
         let (filled, _) = build(&mut t, true);
         assert!(filled.whole);
         assert_eq!(filled.bytes.len(), 12);
 
-        t.set(1, Some((a.clone(), &bytes(5))));
+        t.set(1, inst(&a, &bytes(5)));
         let (after, _) = build(&mut t, true);
         assert!(!after.whole, "a TLAS with no gap writes what changed");
         assert_eq!(after.bytes, [5, 5, 5, 5]);
@@ -385,10 +462,10 @@ mod tests {
     #[test]
     fn instances_a_build_never_submitted_wrote_are_written_again() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32>::new(4, 4);
-        t.set(0, Some((a.clone(), &bytes(0))));
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        t.set(0, inst(&a, &bytes(0)));
         build(&mut t, true);
-        t.set(0, Some((a.clone(), &bytes(1))));
+        t.set(0, inst(&a, &bytes(1)));
         // A build encoded and never submitted.
         let _ = t.begin_encode(true);
         let _ = t.upload();
@@ -399,8 +476,8 @@ mod tests {
     #[test]
     fn an_update_over_another_shape_is_refused_at_submission() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32>::new(4, 4);
-        t.set(0, Some((a.clone(), &bytes(0))));
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        t.set(0, inst(&a, &bytes(0)));
         build(&mut t, true);
         let stale = TlasShape {
             instance_count: 7,
@@ -413,5 +490,33 @@ mod tests {
             wrote_whole: false,
             encode_index: 9,
         }));
+    }
+
+    #[test]
+    fn the_intersections_follow_the_instances_the_tlas_holds() {
+        let a = Arc::new(0u32);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        assert_eq!(t.max_intersection_index(), None);
+        let at = |index: u32, intersection: u8, bytes: &'static [u8]| {
+            Some(Instance {
+                blas: a.clone(),
+                bytes,
+                intersection_index: index,
+                intersection,
+            })
+        };
+        t.set(0, at(0, 1, &[0; 4]));
+        t.set(1, at(3, 2, &[1; 4]));
+        t.set(2, at(3, 2, &[2; 4]));
+        assert_eq!(t.max_intersection_index(), Some(3));
+        let mut types: Vec<u8> = t.required_intersection_types().collect();
+        types.sort_unstable();
+        assert_eq!(types, [1, 2]);
+
+        t.set(1, None);
+        assert_eq!(t.max_intersection_index(), Some(3), "instance 2 still holds index 3");
+        t.set(2, at(1, 1, &[2; 4]));
+        assert_eq!(t.max_intersection_index(), Some(1));
+        assert_eq!(t.required_intersection_types().collect::<Vec<_>>(), [1]);
     }
 }

@@ -134,7 +134,7 @@ impl StagingPool {
             usage: wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC,
             memory_flags: hal::MemoryFlags::TRANSIENT,
         };
-        let raw =
+        let (raw, _) =
             unsafe { device.raw().create_buffer(&desc) }.map_err(|e| device.handle_hal_error(e))?;
         device.counters.staging_buffer_creations.add(1);
         Ok(raw)

@@ -113,7 +113,7 @@ impl ScratchBuffer {
             Some(pooled) => pooled,
             None => {
                 let size = size.get().checked_next_power_of_two().unwrap_or(size.get());
-                let raw = unsafe {
+                let (raw, _) = unsafe {
                     device
                         .raw()
                         .create_buffer(&hal::BufferDescriptor {

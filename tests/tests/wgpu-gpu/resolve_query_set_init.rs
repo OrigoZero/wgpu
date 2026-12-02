@@ -5,7 +5,8 @@
 
 use wgpu::*;
 use wgpu_test::{
-    gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+    apply, fail, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters,
+    TestingContext,
 };
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
@@ -16,9 +17,11 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         SAME_ENCODER_RESOLVES_CORRECTLY,
         WRITTEN_IN_PRIOR_SUBMIT_RESOLVES_CORRECTLY,
         WRITTEN_IN_PRIOR_SUBMIT_AND_SAME_ENCODER_RESOLVES_CORRECTLY,
+        WRITTEN_IN_FAILED_SUBMIT_OCCLUSION_RESOLVES_TO_ZERO,
         // Timestamp — requires TIMESTAMP_QUERY.
         UNWRITTEN_TIMESTAMP_RESOLVES_TO_ZERO,
         WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO,
+        WRITTEN_IN_FAILED_SUBMIT_TIMESTAMP_RESOLVES_TO_ZERO,
         // Inside-pass timestamp — requires TIMESTAMP_QUERY_INSIDE_PASSES.
         INSIDE_PASS_WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO,
         // Encoder timestamp — requires TIMESTAMP_QUERY_INSIDE_ENCODERS.
@@ -29,7 +32,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
     ]);
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static UNWRITTEN_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default())
     .run_async(|ctx| async move {
@@ -52,7 +55,7 @@ static UNWRITTEN_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConfi
 
 /// A query that was properly begun and ended (but with no actual draws, so the
 /// result is 0) should also resolve to zero.
-#[gpu_test]
+#[apply(gpu_test!)]
 static USED_EMPTY_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default())
     .run_async(|ctx| async move {
@@ -71,6 +74,7 @@ static USED_EMPTY_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConf
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&TextureViewDescriptor::default());
 
@@ -113,7 +117,7 @@ static USED_EMPTY_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConf
 /// Slots 0 and 3 are written before the resolve.
 /// Slot 1 is written after the resolve.
 /// Slot 2 is never written.
-#[gpu_test]
+#[apply(gpu_test!)]
 static SAME_ENCODER_RESOLVES_CORRECTLY: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(
         TestParameters::default()
@@ -150,7 +154,7 @@ static SAME_ENCODER_RESOLVES_CORRECTLY: GpuTestConfiguration = GpuTestConfigurat
     });
 
 /// Write queries in submit 1, resolve them in submit 2.
-#[gpu_test]
+#[apply(gpu_test!)]
 static WRITTEN_IN_PRIOR_SUBMIT_RESOLVES_CORRECTLY: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -190,7 +194,7 @@ static WRITTEN_IN_PRIOR_SUBMIT_RESOLVES_CORRECTLY: GpuTestConfiguration =
 /// Slot 0 written in submit 1.
 /// Slot 1 written in submit 2 before the resolve.
 /// Slot 2 is never written.
-#[gpu_test]
+#[apply(gpu_test!)]
 static WRITTEN_IN_PRIOR_SUBMIT_AND_SAME_ENCODER_RESOLVES_CORRECTLY: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -231,7 +235,40 @@ static WRITTEN_IN_PRIOR_SUBMIT_AND_SAME_ENCODER_RESOLVES_CORRECTLY: GpuTestConfi
             assert_eq!(result[2], 0, "slot 2 (unwritten) must be zero");
         });
 
-#[gpu_test]
+/// Slots written by a command buffer in a submit that fails validation (because
+/// a later command buffer in the same submit is invalid) must not be considered
+/// initialized.
+#[apply(gpu_test!)]
+static WRITTEN_IN_FAILED_SUBMIT_OCCLUSION_RESOLVES_TO_ZERO: GpuTestConfiguration =
+    GpuTestConfiguration::new()
+        .parameters(TestParameters::default())
+        .run_async(|ctx| async move {
+            const COUNT: u32 = 2;
+            let (qs, dst, size) = create_resolve_resources(&ctx, QueryType::Occlusion, COUNT);
+            let (view, pipeline) = create_occlusion_render_resources(&ctx);
+
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            write_occlusion_query(&mut enc, &view, &pipeline, &qs, 0);
+            write_occlusion_query(&mut enc, &view, &pipeline, &qs, 1);
+            submit_with_invalid_command_buffer(&ctx, enc.finish());
+
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            enc.resolve_query_set(&qs, 0..COUNT, &dst, 0);
+            ctx.queue.submit(Some(enc.finish()));
+
+            let result = read_resolve_buffer(&ctx, &dst, size).await;
+            assert!(
+                result.iter().all(|&v| v == 0),
+                "slots written only in a failed submit must resolve to zero, got {:?}",
+                result
+            );
+        });
+
+#[apply(gpu_test!)]
 static UNWRITTEN_TIMESTAMP_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().features(Features::TIMESTAMP_QUERY))
     .run_async(|ctx| async move {
@@ -251,7 +288,7 @@ static UNWRITTEN_TIMESTAMP_RESOLVES_TO_ZERO: GpuTestConfiguration = GpuTestConfi
         );
     });
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(
         TestParameters::default()
@@ -303,7 +340,42 @@ static WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration = GpuTestConf
         );
     });
 
-#[gpu_test]
+#[apply(gpu_test!)]
+static WRITTEN_IN_FAILED_SUBMIT_TIMESTAMP_RESOLVES_TO_ZERO: GpuTestConfiguration =
+    GpuTestConfiguration::new()
+        .parameters(TestParameters::default().features(Features::TIMESTAMP_QUERY))
+        .run_async(|ctx| async move {
+            const COUNT: u32 = 2;
+            let (qs, dst, size) = create_resolve_resources(&ctx, QueryType::Timestamp, COUNT);
+
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            enc.begin_compute_pass(&ComputePassDescriptor {
+                label: None,
+                timestamp_writes: Some(ComputePassTimestampWrites {
+                    query_set: &qs,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                }),
+            });
+            submit_with_invalid_command_buffer(&ctx, enc.finish());
+
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            enc.resolve_query_set(&qs, 0..COUNT, &dst, 0);
+            ctx.queue.submit(Some(enc.finish()));
+
+            let result = read_resolve_buffer(&ctx, &dst, size).await;
+            assert!(
+                result.iter().all(|&v| v == 0),
+                "slots written only in a failed submit must resolve to zero, got {:?}",
+                result
+            );
+        });
+
+#[apply(gpu_test!)]
 static INSIDE_PASS_WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -353,7 +425,7 @@ static INSIDE_PASS_WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration =
             assert_eq!(result[1], 0, "slot 1 (unwritten) must be zero");
         });
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static ENCODER_WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -377,7 +449,7 @@ static ENCODER_WRITTEN_TIMESTAMP_RESOLVES_TO_NONZERO: GpuTestConfiguration =
             assert_eq!(result[1], 0, "slot 1 (unwritten) must be zero");
         });
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static UNWRITTEN_PIPELINE_STATISTICS_RESOLVES_TO_ZERO: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -406,7 +478,7 @@ static UNWRITTEN_PIPELINE_STATISTICS_RESOLVES_TO_ZERO: GpuTestConfiguration =
             );
         });
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static WRITTEN_PIPELINE_STATISTICS_RESOLVES_TO_NONZERO: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
@@ -460,6 +532,29 @@ static WRITTEN_PIPELINE_STATISTICS_RESOLVES_TO_NONZERO: GpuTestConfiguration =
             );
         });
 
+/// Submits `cmd_buf` followed by a command buffer that fails submit-time
+/// validation because it uses a destroyed buffer.
+fn submit_with_invalid_command_buffer(ctx: &TestingContext, cmd_buf: CommandBuffer) {
+    let buffer = ctx.device.create_buffer(&BufferDescriptor {
+        label: Some("destroyed"),
+        size: 4,
+        usage: BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx
+        .device
+        .create_command_encoder(&CommandEncoderDescriptor::default());
+    enc.clear_buffer(&buffer, 0, None);
+    let invalid = enc.finish();
+    buffer.destroy();
+
+    fail(
+        &ctx.device,
+        || ctx.queue.submit([cmd_buf, invalid]),
+        Some("has been destroyed"),
+    );
+}
+
 fn create_occlusion_render_resources(ctx: &TestingContext) -> (TextureView, RenderPipeline) {
     let view = ctx
         .device
@@ -476,6 +571,7 @@ fn create_occlusion_render_resources(ctx: &TestingContext) -> (TextureView, Rend
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&TextureViewDescriptor::default());
     let shader = ctx.device.create_shader_module(ShaderModuleDescriptor {

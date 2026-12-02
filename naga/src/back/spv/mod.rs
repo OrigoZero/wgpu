@@ -153,7 +153,6 @@ struct LogicalLayout {
 #[derive(Clone)]
 struct Instruction {
     op: spirv::Op,
-    wc: u32,
     type_id: Option<Word>,
     result_id: Option<Word>,
     operands: Vec<Word>,
@@ -559,6 +558,7 @@ enum LocalType {
     },
     AccelerationStructure,
     RayQuery,
+    HitObject,
 }
 
 /// A type encountered during SPIR-V generation.
@@ -612,12 +612,20 @@ enum LookupRayQueryFunction {
     Terminate,
 }
 
-// Just one supported function right now, more in the future.
 #[derive(Debug, PartialEq, Clone, Hash, Eq)]
 enum LookupRaytracingFunction {
     TraceRay {
         payload: Handle<crate::GlobalVariable>,
     },
+    HitObjectTraceRay {
+        payload: Handle<crate::GlobalVariable>,
+    },
+    HitObjectRecordMiss,
+    HitObjectRecordFromQuery,
+    HitObjectExecuteShader {
+        payload: Handle<crate::GlobalVariable>,
+    },
+    HitObjectGetIntersection,
 }
 
 #[derive(Debug)]
@@ -1009,6 +1017,10 @@ pub struct Writer {
 
     has_ray_tracing_pipeline: bool,
 
+    /// The module-scope `HitObjectAttributeEXT` variable used to retrieve
+    /// triangle barycentrics from a hit object, created lazily.
+    hit_object_attribute_var: Option<Word>,
+
     /// F16 I/O polyfill manager for handling `f16` input/output variables
     /// when `StorageInputOutput16` capability is not available.
     io_f16_polyfills: f16_polyfill::F16IoPolyfill,
@@ -1242,7 +1254,6 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         | Caps::SHADER_FLOAT16
         | Caps::SHADER_INT16
         // No TEXTURE_EXTERNAL
-        | Caps::SHADER_FLOAT16_IN_FLOAT32
         | Caps::SHADER_BARYCENTRICS
         | Caps::MESH_SHADER
         | Caps::MESH_SHADER_POINT_TOPOLOGY
@@ -1253,7 +1264,10 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         | Caps::COOPERATIVE_MATRIX
         | Caps::PER_VERTEX
         | Caps::RAY_TRACING_PIPELINE
+        | Caps::RAY_TRACING_INVOCATION_REORDER
         | Caps::DRAW_INDEX
         | Caps::MEMORY_DECORATION_COHERENT
         | Caps::MEMORY_DECORATION_VOLATILE
+        | Caps::LINEAR_INTERPOLATION
+        | Caps::DEBUG_PRINTF
 }
