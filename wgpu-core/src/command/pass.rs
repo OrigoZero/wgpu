@@ -10,9 +10,10 @@ use crate::device::{Device, DeviceError, MissingFeatures};
 use crate::pipeline::LateSizedBufferGroup;
 use crate::resource::{
     DestroyedResourceError, InvalidOrDestroyedResourceError, Labeled, ParentDevice, QuerySet,
+    Trackable as _,
 };
-use crate::track::{ResourceUsageCompatibilityError, UsageScope};
-use crate::{api_log, binding_model};
+use crate::track::{ResourceUsageCompatibilityError, TrackerIndex, UsageScope};
+use crate::{api_log, binding_model, FastHashSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::str;
@@ -122,6 +123,19 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
 
     pub(crate) scope: UsageScope<'scope>,
 
+    /// The bind groups this pass has merged into [`Self::scope`] (a render
+    /// pass merges a group as it is set). A group's resources take the same
+    /// usages each time it is merged, so a group set again is not merged
+    /// again.
+    pub(crate) merged_bind_groups: FastHashSet<TrackerIndex>,
+
+    /// The bind groups whose memory init actions this pass has registered.
+    /// The initialization state those actions are checked against, and the
+    /// discarded surfaces they repair, change only between passes, so a
+    /// group's actions are registered once per pass however often it is
+    /// bound again.
+    pub(crate) init_registered_bind_groups: FastHashSet<TrackerIndex>,
+
     pub(crate) binder: Binder,
 
     pub(crate) temp_offsets: Vec<u32>,
@@ -182,10 +196,11 @@ where
 
         bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
 
-        if merge_bind_groups {
-            // Merge the bind group's resources into the tracker. We only do this
-            // for render passes. For compute passes it is done per dispatch in
-            // [`flush_bindings`].
+        // Merge the bind group's resources into the tracker. We only do this
+        // for render passes. For compute passes it is done per dispatch in
+        // [`flush_bindings`]. A group this pass has merged already holds its
+        // usages in the scope.
+        if merge_bind_groups && state.merged_bind_groups.insert(bind_group.tracker_index()) {
             unsafe {
                 state.scope.merge_bind_group(&bind_group.used)?;
             }
@@ -223,22 +238,27 @@ pub(super) fn flush_bindings_helper(
     let pipeline_layout = state.binder.pipeline_layout.as_ref().unwrap();
 
     for (i, bind_group, dynamic_offsets) in entries {
-        state.base.buffer_memory_init_actions.extend(
-            bind_group.buffer_init_actions.iter().filter_map(|action| {
-                action
-                    .buffer
-                    .initialization_status
-                    .read()
-                    .check_action(action)
-            }),
-        );
-        for action in bind_group.texture_init_actions.iter() {
-            state.pending_discard_init_fixups.extend(
-                state
-                    .base
-                    .texture_memory_actions
-                    .register_init_action(action, None),
+        if state
+            .init_registered_bind_groups
+            .insert(bind_group.tracker_index())
+        {
+            state.base.buffer_memory_init_actions.extend(
+                bind_group.buffer_init_actions.iter().filter_map(|action| {
+                    action
+                        .buffer
+                        .initialization_status
+                        .read()
+                        .check_action(action)
+                }),
             );
+            for action in bind_group.texture_init_actions.iter() {
+                state.pending_discard_init_fixups.extend(
+                    state
+                        .base
+                        .texture_memory_actions
+                        .register_init_action(action, None),
+                );
+            }
         }
 
         let used_resource = bind_group

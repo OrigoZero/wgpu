@@ -2352,6 +2352,8 @@ pub(super) fn encode_render_pass(
                 },
                 pending_discard_init_fixups,
                 scope: device.new_usage_scope(),
+                merged_bind_groups: crate::FastHashSet::default(),
+                init_registered_bind_groups: crate::FastHashSet::default(),
                 binder: Binder::new(),
 
                 temp_offsets: Vec::new(),
@@ -2384,7 +2386,9 @@ pub(super) fn encode_render_pass(
                 | ArcRenderCommand::DrawMeshTasks { .. }
                 | ArcRenderCommand::DrawIndirect { .. }
                 | ArcRenderCommand::MultiDrawIndirectCount { .. }
-                | ArcRenderCommand::ExecuteBundle(_) => super::encode_profile::EncodeStage::RenderDraw,
+                | ArcRenderCommand::ExecuteBundle(_) => {
+                    super::encode_profile::EncodeStage::RenderDraw
+                }
                 _ => super::encode_profile::EncodeStage::RenderOther,
             };
             match command {
@@ -2703,7 +2707,10 @@ pub(super) fn encode_render_pass(
 
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;
 
-        parent_state.raw_encoder.end_pass().map_pass_err(pass_scope)?;
+        parent_state
+            .raw_encoder
+            .end_pass()
+            .map_pass_err(pass_scope)?;
         (trackers, pending_discard_init_fixups, pending_query_resets)
     };
 

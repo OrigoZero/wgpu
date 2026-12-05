@@ -713,6 +713,8 @@ pub(super) fn encode_ray_tracing_pass(
             dynamic_offset_count: 0,
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),
+            merged_bind_groups: crate::FastHashSet::default(),
+            init_registered_bind_groups: crate::FastHashSet::default(),
             string_offset: 0,
 
             immediate_state: ImmediateState::default(),
