@@ -11,7 +11,9 @@
 //! state from an earlier pass, shows as a wrong count.
 
 use wgpu::util::DeviceExt as _;
-use wgpu_test::{gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext};
+use wgpu_test::{
+    apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+};
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
     vec.push(COMPUTE_PASS_CHAIN);
@@ -29,7 +31,7 @@ const SHADER_SRC: &str = "
 }
 ";
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static COMPUTE_PASS_CHAIN: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().test_features_limits())
     .run_async(compute_pass_chain);
@@ -39,25 +41,30 @@ async fn compute_pass_chain(ctx: TestingContext) {
     let initial: Vec<u32> = (0..ELEMENTS).collect();
     let buffers: Vec<wgpu::Buffer> = (0..RING)
         .map(|i| {
-            ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("chain {i}")),
-                contents: bytemuck::cast_slice(&initial),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            })
+            ctx.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&format!("chain {i}")),
+                    contents: bytemuck::cast_slice(&initial),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                })
         })
         .collect();
-    let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
-    });
-    let pipeline = ctx.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+    let module = ctx
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
+        });
+    let pipeline = ctx
+        .device
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
     let layout = pipeline.get_bind_group_layout(0);
     // Group `i` reads buffer `i` and writes buffer `i + 1` of the ring.
     let groups: Vec<wgpu::BindGroup> = (0..RING)
@@ -66,8 +73,14 @@ async fn compute_pass_chain(ctx: TestingContext) {
                 label: None,
                 layout: &layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buffers[i].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: buffers[(i + 1) % RING].as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffers[i].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buffers[(i + 1) % RING].as_entire_binding(),
+                    },
                 ],
             })
         })
@@ -78,7 +91,9 @@ async fn compute_pass_chain(ctx: TestingContext) {
     let encoders: [&[u32]; 3] = [&[1, 2, 3], &[7, 1], &[2, 3, 7, 1, 1]];
     let mut step = 0usize;
     for passes in encoders {
-        let mut encoder = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         for &dispatches in passes {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&pipeline);
@@ -99,14 +114,22 @@ async fn compute_pass_chain(ctx: TestingContext) {
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut encoder = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     encoder.copy_buffer_to_buffer(last, 0, &readback, 0, size);
     ctx.queue.submit([encoder.finish()]);
     readback.slice(..).map_async(wgpu::MapMode::Read, |_| ());
-    ctx.async_poll(wgpu::PollType::wait_indefinitely()).await.unwrap();
+    ctx.async_poll(wgpu::PollType::wait_indefinitely())
+        .await
+        .unwrap();
     let data = readback.slice(..).get_mapped_range().unwrap();
     let values: &[u32] = bytemuck::cast_slice(&data);
     for (i, &value) in values.iter().enumerate() {
-        assert_eq!(value, i as u32 + step as u32, "element {i} after {step} chained dispatches");
+        assert_eq!(
+            value,
+            i as u32 + step as u32,
+            "element {i} after {step} chained dispatches"
+        );
     }
 }

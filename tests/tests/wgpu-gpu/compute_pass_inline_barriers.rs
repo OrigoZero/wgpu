@@ -10,7 +10,7 @@
 //! uncleared shows as a wrong value. Done twice.
 
 use wgpu_test::{
-    gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+    apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
@@ -34,7 +34,7 @@ const LOAD_SRC: &str = "
 }
 ";
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static COMPUTE_PASS_INLINE_BARRIERS: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().test_features_limits())
     .run_async(compute_pass_inline_barriers);
@@ -113,6 +113,7 @@ async fn compute_pass_inline_barriers(ctx: TestingContext) {
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     const READS: usize = 4;
