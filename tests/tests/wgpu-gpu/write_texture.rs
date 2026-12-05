@@ -383,11 +383,17 @@ fn mip_chain_texture(device: &Device) -> Texture {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
 /// Every texel of mip `level` of layer `layer` of `texture`, read back.
-async fn read_level(ctx: &wgpu_test::TestingContext, texture: &Texture, layer: u32, level: u32) -> Vec<u8> {
+async fn read_level(
+    ctx: &wgpu_test::TestingContext,
+    texture: &Texture,
+    layer: u32,
+    level: u32,
+) -> Vec<u8> {
     let (width, height) = ((64u32 >> level).max(1), (16u32 >> level).max(1));
     let bytes_per_row = COPY_BYTES_PER_ROW_ALIGNMENT;
     let buffer = ctx.device.create_buffer(&BufferDescriptor {
@@ -396,12 +402,18 @@ async fn read_level(ctx: &wgpu_test::TestingContext, texture: &Texture, layer: u
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut encoder = ctx.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&CommandEncoderDescriptor { label: None });
     encoder.copy_texture_to_buffer(
         TexelCopyTextureInfo {
             texture,
             mip_level: level,
-            origin: Origin3d { x: 0, y: 0, z: layer },
+            origin: Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
             aspect: TextureAspect::All,
         },
         TexelCopyBufferInfo {
@@ -437,14 +449,16 @@ async fn read_level(ctx: &wgpu_test::TestingContext, texture: &Texture, layer: u
 /// One `write_textures` call writes a whole mip chain of one layer, each
 /// level from its own bytes (rows of a level narrower than the copy
 /// alignment included), and leaves the other layer as it was.
-#[gpu_test]
-static WRITE_TEXTURES_EVERY_MIP_LEVEL: GpuTestConfiguration =
-    GpuTestConfiguration::new().run_async(|ctx| async move {
+#[apply(gpu_test!)]
+static WRITE_TEXTURES_EVERY_MIP_LEVEL: GpuTestConfiguration = GpuTestConfiguration::new()
+    .run_async(|ctx| async move {
         let texture = mip_chain_texture(&ctx.device);
         let levels: Vec<Vec<u8>> = (0..7u32)
             .map(|level| {
                 let texels = ((64u32 >> level).max(1) * (16u32 >> level).max(1)) as usize;
-                (0..texels * 4).map(|i| (i as u8).wrapping_mul(7).wrapping_add(level as u8 * 31)).collect()
+                (0..texels * 4)
+                    .map(|i| (i as u8).wrapping_mul(7).wrapping_add(level as u8 * 31))
+                    .collect()
             })
             .collect();
         let writes: Vec<TextureWrite<'_>> = (0u32..)
@@ -476,17 +490,24 @@ static WRITE_TEXTURES_EVERY_MIP_LEVEL: GpuTestConfiguration =
         ctx.queue.submit(None);
 
         for (level, expected) in (0u32..).zip(&levels) {
-            assert_eq!(&read_level(&ctx, &texture, 1, level).await, expected, "level {level} of the written layer");
+            assert_eq!(
+                &read_level(&ctx, &texture, 1, level).await,
+                expected,
+                "level {level} of the written layer"
+            );
             let untouched = read_level(&ctx, &texture, 0, level).await;
-            assert!(untouched.iter().all(|&byte| byte == 0), "level {level} of the other layer stays zero");
+            assert!(
+                untouched.iter().all(|&byte| byte == 0),
+                "level {level} of the other layer stays zero"
+            );
         }
     });
 
 /// A batch holding an invalid write reports it and writes none of the batch,
 /// the valid writes before it included.
-#[gpu_test]
-static WRITE_TEXTURES_INVALID_WRITE_WRITES_NONE: GpuTestConfiguration =
-    GpuTestConfiguration::new().run_async(|ctx| async move {
+#[apply(gpu_test!)]
+static WRITE_TEXTURES_INVALID_WRITE_WRITES_NONE: GpuTestConfiguration = GpuTestConfiguration::new()
+    .run_async(|ctx| async move {
         let texture = mip_chain_texture(&ctx.device);
         let data = vec![200u8; 64 * 16 * 4];
         let write = |level: u32, width: u32, height: u32| TextureWrite {
@@ -518,24 +539,34 @@ static WRITE_TEXTURES_INVALID_WRITE_WRITES_NONE: GpuTestConfiguration =
         ctx.queue.submit(None);
 
         let level0 = read_level(&ctx, &texture, 0, 0).await;
-        assert!(level0.iter().all(|&byte| byte == 0), "the valid write ahead of the invalid one is not made");
+        assert!(
+            level0.iter().all(|&byte| byte == 0),
+            "the valid write ahead of the invalid one is not made"
+        );
     });
 
 /// Writes of one batch into a level an earlier write of the batch wrote land
 /// after it, whether the two are next to each other or another texture's
 /// write lies between them: the level holds what the last write wrote.
-#[gpu_test]
-static WRITE_TEXTURES_A_LATER_WRITE_LANDS_LAST: GpuTestConfiguration =
-    GpuTestConfiguration::new().run_async(|ctx| async move {
+#[apply(gpu_test!)]
+static WRITE_TEXTURES_A_LATER_WRITE_LANDS_LAST: GpuTestConfiguration = GpuTestConfiguration::new()
+    .run_async(|ctx| async move {
         let texture = mip_chain_texture(&ctx.device);
         let other = mip_chain_texture(&ctx.device);
-        let fills: Vec<Vec<u8>> = [10u8, 20, 30, 40, 50].iter().map(|&v| vec![v; 64 * 16 * 4]).collect();
+        let fills: Vec<Vec<u8>> = [10u8, 20, 30, 40, 50]
+            .iter()
+            .map(|&v| vec![v; 64 * 16 * 4])
+            .collect();
         fn write<'a>(texture: &'a Texture, layer: u32, data: &'a [u8]) -> TextureWrite<'a> {
             TextureWrite {
                 texture: TexelCopyTextureInfo {
                     texture,
                     mip_level: 0,
-                    origin: Origin3d { x: 0, y: 0, z: layer },
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
                     aspect: TextureAspect::All,
                 },
                 data,
@@ -563,7 +594,25 @@ static WRITE_TEXTURES_A_LATER_WRITE_LANDS_LAST: GpuTestConfiguration =
         ctx.queue.write_textures(&writes);
         ctx.queue.submit(None);
 
-        assert!(read_level(&ctx, &texture, 0, 0).await.iter().all(|&byte| byte == 20), "layer 0 holds its second write");
-        assert!(read_level(&ctx, &texture, 1, 0).await.iter().all(|&byte| byte == 50), "layer 1 holds its last write");
-        assert!(read_level(&ctx, &other, 0, 0).await.iter().all(|&byte| byte == 40), "the other texture holds its write");
+        assert!(
+            read_level(&ctx, &texture, 0, 0)
+                .await
+                .iter()
+                .all(|&byte| byte == 20),
+            "layer 0 holds its second write"
+        );
+        assert!(
+            read_level(&ctx, &texture, 1, 0)
+                .await
+                .iter()
+                .all(|&byte| byte == 50),
+            "layer 1 holds its last write"
+        );
+        assert!(
+            read_level(&ctx, &other, 0, 0)
+                .await
+                .iter()
+                .all(|&byte| byte == 40),
+            "the other texture holds its write"
+        );
     });

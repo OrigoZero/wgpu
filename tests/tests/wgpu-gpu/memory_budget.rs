@@ -1,5 +1,7 @@
 use wgpu::Backends;
-use wgpu_test::{gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters};
+use wgpu_test::{
+    apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters,
+};
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
     vec.extend([VULKAN_MEMORY_BUDGET, DX12_MEMORY_BUDGET]);
@@ -22,7 +24,7 @@ fn print_heaps(label: &str, report: &wgpu::MemoryBudgetReport) {
     }
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static VULKAN_MEMORY_BUDGET: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().skip(FailureCase::backend(!Backends::VULKAN)))
     .run_sync(|ctx| {
@@ -82,7 +84,7 @@ static VULKAN_MEMORY_BUDGET: GpuTestConfiguration = GpuTestConfiguration::new()
         }
     });
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static DX12_MEMORY_BUDGET: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().skip(FailureCase::backend(!Backends::DX12)))
     .run_sync(|ctx| {
