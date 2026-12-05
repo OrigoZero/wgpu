@@ -15,9 +15,9 @@ mod clear;
 mod compute;
 mod compute_command;
 mod draw;
+pub mod encode_profile;
 mod encoder;
 mod encoder_command;
-pub mod encode_profile;
 mod memory_init;
 mod pass;
 mod query;
@@ -1241,6 +1241,8 @@ impl CommandEncoder {
                             "Begin encoding render pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
+                        let pass_mark =
+                            encode_profile::start_pass(pass.label.as_deref(), pass.commands.len());
                         let res = render::encode_render_pass(
                             &mut state,
                             pass,
@@ -1258,6 +1260,11 @@ impl CommandEncoder {
                                 api_log!("Finished encoding render pass (success)")
                             }
                         }
+                        encode_profile::record_pass(
+                            encode_profile::PassKind::Render,
+                            pass_mark,
+                            command_mark,
+                        );
                         encode_profile::record(
                             encode_profile::EncodeStage::RenderPass,
                             command_mark,
@@ -1272,7 +1279,14 @@ impl CommandEncoder {
                             "Begin encoding compute pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
+                        let pass_mark =
+                            encode_profile::start_pass(pass.label.as_deref(), pass.commands.len());
                         let res = compute::encode_compute_pass(&mut state, pass, timestamp_writes);
+                        encode_profile::record_pass(
+                            encode_profile::PassKind::Compute,
+                            pass_mark,
+                            command_mark,
+                        );
                         encode_profile::record(
                             encode_profile::EncodeStage::ComputePass,
                             command_mark,

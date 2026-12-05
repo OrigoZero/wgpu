@@ -9,9 +9,16 @@
 //!
 //! The account is kept only while [`set_encode_profiling`] has turned it on
 //! for the thread, so a thread that never asks pays for no clock reads.
+//!
+//! Beside the stages, the account keeps one [`PassCost`] for every render
+//! and compute pass a finish encoded, under the pass's label, so the time a
+//! finish spends is read pass by pass; [`take_pass_costs`] reads them and
+//! empties the list.
 
 #[cfg(feature = "std")]
 use core::cell::{Cell, RefCell};
+
+use alloc::{string::String, vec::Vec};
 
 /// One kind of encoding work the account separates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +192,56 @@ mod clock {
     }
 }
 
+/// The kind of pass a [`PassCost`] encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    /// A render pass.
+    Render,
+    /// A compute pass.
+    Compute,
+}
+
+/// What encoding one pass cost a finish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassCost {
+    /// The label the pass was begun with.
+    pub label: Option<String>,
+    /// Whether the pass rendered or computed.
+    pub kind: PassKind,
+    /// The CPU time encoding the pass took, in nanoseconds: its start, its
+    /// commands, its end and its prelude.
+    pub nanos: u64,
+    /// How many commands the pass recorded.
+    pub commands: u32,
+    counts: [u32; STAGES],
+    stage_nanos: [u64; STAGES],
+}
+
+impl PassCost {
+    /// How many times the stage ran inside this pass.
+    pub fn count(&self, stage: EncodeStage) -> u32 {
+        self.counts[stage as usize]
+    }
+
+    /// The CPU time the stage took inside this pass, in nanoseconds.
+    pub fn nanos(&self, stage: EncodeStage) -> u64 {
+        self.stage_nanos[stage as usize]
+    }
+}
+
+/// The stages the pass being encoded has spent so far.
+#[derive(Clone, Copy)]
+struct PassStages {
+    counts: [u32; STAGES],
+    nanos: [u64; STAGES],
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static PASSES: RefCell<Vec<PassCost>> = const { RefCell::new(Vec::new()) };
+    static CURRENT_PASS: RefCell<Option<PassStages>> = const { RefCell::new(None) };
+}
+
 #[cfg(feature = "std")]
 std::thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -215,6 +272,84 @@ pub fn take_encode_profile() -> EncodeProfile {
     }
 }
 
+/// Reads the passes the calling thread's finishes encoded since the list was
+/// last taken, in the order they were encoded, and empties the list.
+pub fn take_pass_costs() -> Vec<PassCost> {
+    #[cfg(feature = "std")]
+    {
+        PASSES.with(|p| core::mem::take(&mut *p.borrow_mut()))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Whether the calling thread's account is on.
+pub(crate) fn on() -> bool {
+    #[cfg(feature = "std")]
+    {
+        ON.with(Cell::get)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
+/// A pass about to be encoded, while the thread's account is on: its label
+/// and the number of commands it recorded.
+pub(crate) struct PassMark {
+    label: Option<String>,
+    commands: u32,
+}
+
+/// Begins accounting a pass when the thread's account is on: every stage
+/// recorded until [`record_pass`] is the pass's as well as the finish's.
+pub(crate) fn start_pass(label: Option<&str>, commands: usize) -> Option<PassMark> {
+    if !on() {
+        return None;
+    }
+    #[cfg(feature = "std")]
+    CURRENT_PASS.with(|c| {
+        *c.borrow_mut() = Some(PassStages {
+            counts: [0; STAGES],
+            nanos: [0; STAGES],
+        })
+    });
+    Some(PassMark {
+        label: label.map(String::from),
+        commands: commands as u32,
+    })
+}
+
+/// Adds the pass begun at `pass` to the thread's list of passes, timed from
+/// `mark`, the mark the pass's own stage is timed from.
+pub(crate) fn record_pass(kind: PassKind, pass: Option<PassMark>, mark: Mark) {
+    let Some(PassMark { label, commands }) = pass else {
+        return;
+    };
+    #[cfg(feature = "std")]
+    let stages = CURRENT_PASS.with(|c| c.borrow_mut().take());
+    #[cfg(not(feature = "std"))]
+    let stages: Option<PassStages> = None;
+    if let (Some(nanos), Some(stages)) = (clock::since(mark.0), stages) {
+        #[cfg(feature = "std")]
+        PASSES.with(|p| {
+            p.borrow_mut().push(PassCost {
+                label,
+                kind,
+                nanos,
+                commands,
+                counts: stages.counts,
+                stage_nanos: stages.nanos,
+            })
+        });
+        #[cfg(not(feature = "std"))]
+        let _ = (label, kind, nanos, commands);
+    }
+}
+
 /// A stage begun, timed while the thread's account is on.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark(clock::Mark);
@@ -231,11 +366,19 @@ pub(crate) fn start() -> Mark {
 pub(crate) fn record(stage: EncodeStage, mark: Mark) {
     if let Some(nanos) = clock::since(mark.0) {
         #[cfg(feature = "std")]
-        ACCOUNT.with(|a| {
-            let mut p = a.borrow_mut();
-            p.counts[stage as usize] += 1;
-            p.nanos[stage as usize] += nanos;
-        });
+        {
+            ACCOUNT.with(|a| {
+                let mut p = a.borrow_mut();
+                p.counts[stage as usize] += 1;
+                p.nanos[stage as usize] += nanos;
+            });
+            CURRENT_PASS.with(|c| {
+                if let Some(pass) = c.borrow_mut().as_mut() {
+                    pass.counts[stage as usize] += 1;
+                    pass.nanos[stage as usize] += nanos;
+                }
+            });
+        }
         #[cfg(not(feature = "std"))]
         let _ = (stage, nanos);
     }
