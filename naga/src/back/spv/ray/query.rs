@@ -15,14 +15,15 @@ impl Writer {
     pub(in super::super) fn write_ray_query_get_intersection_function(
         &mut self,
         is_committed: bool,
+        class: spirv::StorageClass,
         ir_module: &crate::Module,
     ) -> spirv::Word {
-        if let Some(&word) =
-            self.ray_query_functions
-                .get(&LookupRayQueryFunction::GetIntersection {
-                    committed: is_committed,
-                })
-        {
+        if let Some(&word) = self.ray_query_functions.get(&(
+            LookupRayQueryFunction::GetIntersection {
+                committed: is_committed,
+            },
+            class,
+        )) {
             return word;
         }
         let ray_intersection = ir_module.special_types.ray_intersection.unwrap();
@@ -56,10 +57,11 @@ impl Writer {
         let scalar_type_id = self.get_f32_type_id();
         let float_pointer_type_id = self.get_f32_pointer_type_id(spirv::StorageClass::Function);
 
-        let argument_type_id = self.get_ray_query_pointer_id();
+        let argument_type_id = self.get_ray_query_pointer_id(class);
+        let tracker_pointer_type_id = self.get_pointer_type_id(flag_type_id, class);
 
         let (func_id, mut function, arg_ids) = self.write_function_signature(
-            &[argument_type_id, flag_pointer_type_id],
+            &[argument_type_id, tracker_pointer_type_id],
             intersection_type_id,
         );
 
@@ -492,23 +494,30 @@ impl Writer {
 
         function.to_words(&mut self.logical_layout.function_definitions);
         self.ray_query_functions.insert(
-            LookupRayQueryFunction::GetIntersection {
-                committed: is_committed,
-            },
+            (
+                LookupRayQueryFunction::GetIntersection {
+                    committed: is_committed,
+                },
+                class,
+            ),
             func_id,
         );
         func_id
     }
 
-    fn write_ray_query_initialize(&mut self, ir_module: &crate::Module) -> spirv::Word {
+    fn write_ray_query_initialize(
+        &mut self,
+        class: spirv::StorageClass,
+        ir_module: &crate::Module,
+    ) -> spirv::Word {
         if let Some(&word) = self
             .ray_query_functions
-            .get(&LookupRayQueryFunction::Initialize)
+            .get(&(LookupRayQueryFunction::Initialize, class))
         {
             return word;
         }
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
         let acceleration_structure_type_id =
             self.get_localtype_id(LocalType::AccelerationStructure);
         let ray_desc_type_id = self.get_handle_type_id(
@@ -519,10 +528,10 @@ impl Writer {
         );
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let f32_type_id = self.get_f32_type_id();
-        let f32_ptr_ty = self.get_pointer_type_id(f32_type_id, spirv::StorageClass::Function);
+        let f32_ptr_ty = self.get_pointer_type_id(f32_type_id, class);
 
         let (func_id, mut function, arg_ids) = self.write_function_signature(
             &[
@@ -631,22 +640,22 @@ impl Writer {
         function.to_words(&mut self.logical_layout.function_definitions);
 
         self.ray_query_functions
-            .insert(LookupRayQueryFunction::Initialize, func_id);
+            .insert((LookupRayQueryFunction::Initialize, class), func_id);
         func_id
     }
 
-    fn write_ray_query_proceed(&mut self) -> spirv::Word {
+    fn write_ray_query_proceed(&mut self, class: spirv::StorageClass) -> spirv::Word {
         if let Some(&word) = self
             .ray_query_functions
-            .get(&LookupRayQueryFunction::Proceed)
+            .get(&(LookupRayQueryFunction::Proceed, class))
         {
             return word;
         }
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let bool_type_id = self.get_bool_type_id();
         let bool_ptr_ty = self.get_pointer_type_id(bool_type_id, spirv::StorageClass::Function);
@@ -777,30 +786,36 @@ impl Writer {
         function.to_words(&mut self.logical_layout.function_definitions);
 
         self.ray_query_functions
-            .insert(LookupRayQueryFunction::Proceed, func_id);
+            .insert((LookupRayQueryFunction::Proceed, class), func_id);
         func_id
     }
 
-    fn write_ray_query_generate_intersection(&mut self) -> spirv::Word {
+    fn write_ray_query_generate_intersection(&mut self, class: spirv::StorageClass) -> spirv::Word {
         if let Some(&word) = self
             .ray_query_functions
-            .get(&LookupRayQueryFunction::GenerateIntersection)
+            .get(&(LookupRayQueryFunction::GenerateIntersection, class))
         {
             return word;
         }
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let f32_type_id = self.get_f32_type_id();
         let f32_ptr_type_id = self.get_pointer_type_id(f32_type_id, spirv::StorageClass::Function);
+        let f32_tracker_ptr_ty = self.get_pointer_type_id(f32_type_id, class);
 
         let bool_type_id = self.get_bool_type_id();
 
         let (func_id, mut function, arg_ids) = self.write_function_signature(
-            &[ray_query_type_id, u32_ptr_ty, f32_type_id, f32_ptr_type_id],
+            &[
+                ray_query_type_id,
+                u32_ptr_ty,
+                f32_type_id,
+                f32_tracker_ptr_ty,
+            ],
             self.void_type,
         );
 
@@ -1074,23 +1089,25 @@ impl Writer {
 
         function.to_words(&mut self.logical_layout.function_definitions);
 
-        self.ray_query_functions
-            .insert(LookupRayQueryFunction::GenerateIntersection, func_id);
+        self.ray_query_functions.insert(
+            (LookupRayQueryFunction::GenerateIntersection, class),
+            func_id,
+        );
         func_id
     }
 
-    fn write_ray_query_confirm_intersection(&mut self) -> spirv::Word {
+    fn write_ray_query_confirm_intersection(&mut self, class: spirv::StorageClass) -> spirv::Word {
         if let Some(&word) = self
             .ray_query_functions
-            .get(&LookupRayQueryFunction::ConfirmIntersection)
+            .get(&(LookupRayQueryFunction::ConfirmIntersection, class))
         {
             return word;
         }
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let bool_type_id = self.get_bool_type_id();
 
@@ -1203,8 +1220,10 @@ impl Writer {
 
         function.consume(final_block, Instruction::return_void());
 
-        self.ray_query_functions
-            .insert(LookupRayQueryFunction::ConfirmIntersection, func_id);
+        self.ray_query_functions.insert(
+            (LookupRayQueryFunction::ConfirmIntersection, class),
+            func_id,
+        );
 
         function.to_words(&mut self.logical_layout.function_definitions);
 
@@ -1214,14 +1233,15 @@ impl Writer {
     fn write_ray_query_get_vertex_positions(
         &mut self,
         is_committed: bool,
+        class: spirv::StorageClass,
         ir_module: &crate::Module,
     ) -> spirv::Word {
-        if let Some(&word) =
-            self.ray_query_functions
-                .get(&LookupRayQueryFunction::GetVertexPositions {
-                    committed: is_committed,
-                })
-        {
+        if let Some(&word) = self.ray_query_functions.get(&(
+            LookupRayQueryFunction::GetVertexPositions {
+                committed: is_committed,
+            },
+            class,
+        )) {
             return word;
         }
 
@@ -1239,10 +1259,10 @@ impl Writer {
             )
         };
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let rq_get_vertex_positions_ty_id = self.get_handle_type_id(
             *ir_module
@@ -1399,9 +1419,12 @@ impl Writer {
         function.consume(final_block, Instruction::return_value(loaded_pos_id));
 
         self.ray_query_functions.insert(
-            LookupRayQueryFunction::GetVertexPositions {
-                committed: is_committed,
-            },
+            (
+                LookupRayQueryFunction::GetVertexPositions {
+                    committed: is_committed,
+                },
+                class,
+            ),
             func_id,
         );
 
@@ -1410,18 +1433,18 @@ impl Writer {
         func_id
     }
 
-    fn write_ray_query_terminate(&mut self) -> spirv::Word {
+    fn write_ray_query_terminate(&mut self, class: spirv::StorageClass) -> spirv::Word {
         if let Some(&word) = self
             .ray_query_functions
-            .get(&LookupRayQueryFunction::Terminate)
+            .get(&(LookupRayQueryFunction::Terminate, class))
         {
             return word;
         }
 
-        let ray_query_type_id = self.get_ray_query_pointer_id();
+        let ray_query_type_id = self.get_ray_query_pointer_id(class);
 
         let u32_ty = self.get_u32_type_id();
-        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, spirv::StorageClass::Function);
+        let u32_ptr_ty = self.get_pointer_type_id(u32_ty, class);
 
         let bool_type_id = self.get_bool_type_id();
 
@@ -1496,7 +1519,7 @@ impl Writer {
         function.to_words(&mut self.logical_layout.function_definitions);
 
         self.ray_query_functions
-            .insert(LookupRayQueryFunction::Terminate, func_id);
+            .insert((LookupRayQueryFunction::Terminate, class), func_id);
         func_id
     }
 }
@@ -1522,7 +1545,9 @@ impl BlockContext<'_> {
                 let desc_id = self.cached[descriptor];
                 let acc_struct_id = self.get_handle_id(acceleration_structure);
 
-                let func = self.writer.write_ray_query_initialize(self.ir_module);
+                let func = self
+                    .writer
+                    .write_ray_query_initialize(tracker_ids.class, self.ir_module);
 
                 let func_id = self.gen_id();
                 block.body.push(Instruction::function_call(
@@ -1544,7 +1569,7 @@ impl BlockContext<'_> {
 
                 let bool_ty = self.writer.get_bool_type_id();
 
-                let func_id = self.writer.write_ray_query_proceed();
+                let func_id = self.writer.write_ray_query_proceed(tracker_ids.class);
                 block.body.push(Instruction::function_call(
                     bool_ty,
                     id,
@@ -1555,7 +1580,9 @@ impl BlockContext<'_> {
             crate::RayQueryFunction::GenerateIntersection { hit_t } => {
                 let hit_id = self.cached[hit_t];
 
-                let func_id = self.writer.write_ray_query_generate_intersection();
+                let func_id = self
+                    .writer
+                    .write_ray_query_generate_intersection(tracker_ids.class);
 
                 let func_call_id = self.gen_id();
                 block.body.push(Instruction::function_call(
@@ -1571,7 +1598,9 @@ impl BlockContext<'_> {
                 ));
             }
             crate::RayQueryFunction::ConfirmIntersection => {
-                let func_id = self.writer.write_ray_query_confirm_intersection();
+                let func_id = self
+                    .writer
+                    .write_ray_query_confirm_intersection(tracker_ids.class);
 
                 let func_call_id = self.gen_id();
                 block.body.push(Instruction::function_call(
@@ -1584,7 +1613,7 @@ impl BlockContext<'_> {
             crate::RayQueryFunction::Terminate => {
                 let id = self.gen_id();
 
-                let func_id = self.writer.write_ray_query_terminate();
+                let func_id = self.writer.write_ray_query_terminate(tracker_ids.class);
                 block.body.push(Instruction::function_call(
                     self.writer.void_type,
                     id,
@@ -1616,15 +1645,17 @@ impl BlockContext<'_> {
         block: &mut Block,
         is_committed: bool,
     ) -> spirv::Word {
-        let fn_id = self
-            .writer
-            .write_ray_query_get_vertex_positions(is_committed, self.ir_module);
-
         let query_id = self.cached[query];
         let tracker_id = *self
             .ray_query_tracker_expr
             .get(&query)
             .expect("not a cached ray query");
+
+        let fn_id = self.writer.write_ray_query_get_vertex_positions(
+            is_committed,
+            tracker_id.class,
+            self.ir_module,
+        );
 
         let rq_get_vertex_positions_ty_id = self.get_handle_type_id(
             *self

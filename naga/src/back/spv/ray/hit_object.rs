@@ -248,10 +248,13 @@ impl Writer {
     /// it is zeroed before recording; for triangles the barycentrics come from
     /// the query. The `Hit Kind` operand is omitted because `rspirv`, which our
     /// tests use to disassemble the output, doesn't support it yet.
-    fn write_hit_object_record_from_query(&mut self) -> Result<spirv::Word, super::super::Error> {
+    fn write_hit_object_record_from_query(
+        &mut self,
+        class: spirv::StorageClass,
+    ) -> Result<spirv::Word, super::super::Error> {
         if let Some(&word) = self
             .ray_tracing_functions
-            .get(&LookupRaytracingFunction::HitObjectRecordFromQuery)
+            .get(&LookupRaytracingFunction::HitObjectRecordFromQuery { class })
         {
             return Ok(word);
         }
@@ -259,13 +262,11 @@ impl Writer {
         self.require_hit_objects()?;
 
         let hit_object_pointer_type_id = self.get_hit_object_pointer_id();
-        let ray_query_pointer_type_id = self.get_ray_query_pointer_id();
+        let ray_query_pointer_type_id = self.get_ray_query_pointer_id(class);
         let u32_type_id = self.get_u32_type_id();
-        let u32_pointer_type_id =
-            self.get_pointer_type_id(u32_type_id, spirv::StorageClass::Function);
+        let u32_pointer_type_id = self.get_pointer_type_id(u32_type_id, class);
         let f32_type_id = self.get_f32_type_id();
-        let f32_pointer_type_id =
-            self.get_pointer_type_id(f32_type_id, spirv::StorageClass::Function);
+        let f32_pointer_type_id = self.get_pointer_type_id(f32_type_id, class);
         let vec3_type_id = self.get_numeric_type_id(NumericType::Vector {
             size: crate::VectorSize::Tri,
             scalar: crate::Scalar::F32,
@@ -478,8 +479,10 @@ impl Writer {
         function.consume(merge_block, Instruction::return_void());
         function.to_words(&mut self.logical_layout.function_definitions);
 
-        self.ray_tracing_functions
-            .insert(LookupRaytracingFunction::HitObjectRecordFromQuery, func_id);
+        self.ray_tracing_functions.insert(
+            LookupRaytracingFunction::HitObjectRecordFromQuery { class },
+            func_id,
+        );
 
         Ok(func_id)
     }
@@ -857,7 +860,9 @@ impl BlockContext<'_> {
                     .get(&query)
                     .expect("not a cached ray query");
 
-                let func = self.writer.write_hit_object_record_from_query()?;
+                let func = self
+                    .writer
+                    .write_hit_object_record_from_query(trackers.class)?;
 
                 let func_id = self.gen_id();
                 block.body.push(Instruction::function_call(

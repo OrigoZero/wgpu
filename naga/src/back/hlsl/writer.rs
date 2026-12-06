@@ -341,6 +341,19 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
     ) -> Result<super::ReflectionInfo, Error> {
         self.reset(module);
 
+        // A ray query's initialization tracker is declared beside it as a
+        // local; this backend writes no tracker for a query in the private
+        // address space, so it refuses one.
+        if module.global_variables.iter().any(|(_, var)| {
+            var.space == crate::AddressSpace::Private
+                && matches!(module.types[var.ty].inner, TypeInner::RayQuery { .. })
+        }) {
+            return Err(Error::Custom(
+                "a ray query in the private address space is not supported by the HLSL backend"
+                    .to_string(),
+            ));
+        }
+
         if module.uses_mesh_shaders() && self.options.shader_model < ShaderModel::V6_5 {
             return Err(Error::ShaderModelTooLow(
                 "mesh shaders".to_string(),

@@ -1062,6 +1062,9 @@ impl BlockContext<'_> {
                 }
             }
             crate::Expression::GlobalVariable(handle) => {
+                if let Some(trackers) = self.writer.global_variables[handle].ray_query_trackers {
+                    self.ray_query_tracker_expr.insert(expr_handle, trackers);
+                }
                 self.writer.global_variables[handle].access_id
             }
             crate::Expression::Swizzle {
@@ -2032,6 +2035,7 @@ impl BlockContext<'_> {
                     self.ray_query_tracker_expr.insert(
                         expr_handle,
                         super::RayQueryTrackers {
+                            class: spirv::StorageClass::Function,
                             initialized_tracker: rq_tracker.id,
                             t_max_tracker: self
                                 .function
@@ -2199,9 +2203,11 @@ impl BlockContext<'_> {
                     .ray_query_tracker_expr
                     .get(&query)
                     .expect("not a cached ray query");
-                let func_id = self
-                    .writer
-                    .write_ray_query_get_intersection_function(committed, self.ir_module);
+                let func_id = self.writer.write_ray_query_get_intersection_function(
+                    committed,
+                    init_tracker_id.class,
+                    self.ir_module,
+                );
                 let ray_intersection = self.ir_module.special_types.ray_intersection.unwrap();
                 let intersection_type_id = self.get_handle_type_id(ray_intersection);
                 let id = self.gen_id();
