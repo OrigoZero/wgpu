@@ -1,0 +1,5 @@
+capabilities = "RAY_QUERY"
+targets = "SPIRV | IR"
+
+[spv]
+version = [1, 4]

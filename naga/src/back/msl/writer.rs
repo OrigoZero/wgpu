@@ -4842,6 +4842,20 @@ impl<W: Write> Writer<W> {
         options: &Options,
         pipeline_options: &PipelineOptions,
     ) -> Result<TranslationInfo, Error> {
+        // A ray query's initialization tracker is declared beside it as a
+        // local; this backend writes no tracker for a query in the private
+        // address space, so it refuses one.
+        if module.global_variables.iter().any(|(_, var)| {
+            var.space == crate::AddressSpace::Private
+                && matches!(
+                    module.types[var.ty].inner,
+                    crate::TypeInner::RayQuery { .. }
+                )
+        }) {
+            return Err(Error::FeatureNotImplemented(
+                "ray query in the private address space".to_string(),
+            ));
+        }
         self.emit_int_div_checks = options.emit_int_div_checks;
         self.names.clear();
         self.namer.reset(

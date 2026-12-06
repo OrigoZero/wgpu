@@ -7159,3 +7159,103 @@ fn main() {
 ",
     );
 }
+
+const PRIVATE_RAY_QUERY_SOURCE: &str = r#"
+    enable wgpu_ray_query;
+    var<private> rq: ray_query;
+    @group(0) @binding(0) var acc: acceleration_structure;
+
+    fn closest(dir: vec3<f32>) -> f32 {
+        rayQueryInitialize(&rq, acc, RayDesc(0u, 0xFFu, 0.1, 100.0, vec3<f32>(0.0), dir));
+        while (rayQueryProceed(&rq)) {}
+        return rayQueryGetCommittedIntersection(&rq).t;
+    }
+
+    fn any(dir: vec3<f32>) -> bool {
+        rayQueryInitialize(&rq, acc, RayDesc(4u, 0xFFu, 0.1, 100.0, vec3<f32>(0.0), dir));
+        while (rayQueryProceed(&rq)) {}
+        return rayQueryGetCommittedIntersection(&rq).kind != 0u;
+    }
+
+    @compute @workgroup_size(1)
+    fn main() {
+        _ = closest(vec3<f32>(0.0, 1.0, 0.0));
+        _ = any(vec3<f32>(0.0, 0.0, 1.0));
+    }
+"#;
+
+/// A ray query in the private address space is one query per invocation that
+/// several functions trace through.
+#[test]
+fn ray_query_in_the_private_address_space_validates() {
+    no_validation_error(PRIVATE_RAY_QUERY_SOURCE, Capabilities::RAY_QUERY);
+}
+
+/// A ray query in any address space other than `function` and `private` is
+/// refused where an operation uses it.
+#[test]
+fn ray_query_in_the_workgroup_address_space_is_refused() {
+    check_validation! {
+        r#"
+            enable wgpu_ray_query;
+            var<workgroup> rq: ray_query;
+            @group(0) @binding(0) var acc: acceleration_structure;
+            fn trace() {
+                rayQueryInitialize(&rq, acc, RayDesc(0u, 0xFFu, 0.1, 100.0, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0)));
+            }
+        "#:
+        Err(naga::valid::ValidationError::Function {
+            source: naga::valid::FunctionError::InvalidRayQueryExpression(_),
+            ..
+        }),
+        Capabilities::RAY_QUERY
+    }
+}
+
+/// The backends that keep a ray query's trackers beside it as locals refuse a
+/// private ray query by name rather than writing a shader without trackers.
+#[cfg(any(feature = "hlsl-out", feature = "msl-out"))]
+#[test]
+fn backends_without_private_trackers_refuse_a_private_ray_query() {
+    let module = naga::front::wgsl::parse_str(PRIVATE_RAY_QUERY_SOURCE).unwrap();
+    let info = valid::Validator::new(valid::ValidationFlags::all(), Capabilities::RAY_QUERY)
+        .validate(&module)
+        .unwrap();
+
+    #[cfg(feature = "hlsl-out")]
+    {
+        let options = naga::back::hlsl::Options {
+            shader_model: naga::back::hlsl::ShaderModel::V6_5,
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        let err = naga::back::hlsl::Writer::new(&mut out, &options, &Default::default())
+            .write(&module, &info, None)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("private address space"),
+            "HLSL: {err}"
+        );
+    }
+
+    #[cfg(feature = "msl-out")]
+    {
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let err = naga::back::msl::write_string(
+            &module,
+            &info,
+            &options,
+            &naga::back::msl::PipelineOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("private address space"),
+            "MSL: {err}"
+        );
+    }
+}

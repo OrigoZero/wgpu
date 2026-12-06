@@ -378,9 +378,41 @@ impl Writer {
         self.get_pointer_type_id(base_id, class)
     }
 
-    pub(super) fn get_ray_query_pointer_id(&mut self) -> Word {
+    pub(super) fn get_ray_query_pointer_id(&mut self, class: spirv::StorageClass) -> Word {
         let rq_id = self.get_type_id(LookupType::Local(LocalType::RayQuery));
-        self.get_pointer_type_id(rq_id, spirv::StorageClass::Function)
+        self.get_pointer_type_id(rq_id, class)
+    }
+
+    /// Declare the two private trackers of a ray query in the private address
+    /// space, initialized as a local query's trackers are.
+    fn write_private_ray_query_trackers(&mut self) -> super::RayQueryTrackers {
+        let class = spirv::StorageClass::Private;
+        let u32_type_id = self.get_u32_type_id();
+        let ptr_u32_type_id = self.get_pointer_type_id(u32_type_id, class);
+        let tracker_init_id = self.get_constant_scalar(crate::Literal::U32(
+            crate::back::RayQueryPoint::empty().bits(),
+        ));
+        let initialized_tracker = self.id_gen.next();
+        Instruction::variable(
+            ptr_u32_type_id,
+            initialized_tracker,
+            class,
+            Some(tracker_init_id),
+        )
+        .to_words(&mut self.logical_layout.declarations);
+
+        let f32_type_id = self.get_f32_type_id();
+        let ptr_f32_type_id = self.get_pointer_type_id(f32_type_id, class);
+        let t_max_init_id = self.get_constant_scalar(crate::Literal::F32(0.0));
+        let t_max_tracker = self.id_gen.next();
+        Instruction::variable(ptr_f32_type_id, t_max_tracker, class, Some(t_max_init_id))
+            .to_words(&mut self.logical_layout.declarations);
+
+        super::RayQueryTrackers {
+            class,
+            initialized_tracker,
+            t_max_tracker,
+        }
     }
 
     pub(super) fn get_hit_object_pointer_id(&mut self) -> Word {
@@ -1630,6 +1662,10 @@ impl Writer {
                 // Have to include global variables in the interface
                 if self.physical_layout.version >= 0x10400 && iface.task_payload != Some(handle) {
                     iface.varying_ids.push(gv.var_id);
+                    if let Some(trackers) = gv.ray_query_trackers {
+                        iface.varying_ids.push(trackers.initialized_tracker);
+                        iface.varying_ids.push(trackers.t_max_tracker);
+                    }
                 }
             }
 
@@ -3815,7 +3851,14 @@ impl Writer {
             }
         };
 
+        let opaque = matches!(
+            ir_module.types[global_variable.ty].inner,
+            crate::TypeInner::RayQuery { .. }
+        );
         let init_word = match (global_variable.space, self.zero_initialize_workgroup_memory) {
+            // A ray query has no value to start from: it is uninitialized until
+            // `rayQueryInitialize`, as a local ray query is.
+            (crate::AddressSpace::Private, _) if opaque => init_word,
             (crate::AddressSpace::Private, _)
             | (crate::AddressSpace::WorkGroup, super::ZeroInitializeWorkgroupMemoryMode::Native) => {
                 init_word.or_else(|| Some(self.get_constant_null(held_type_id)))
@@ -4069,7 +4112,16 @@ impl Writer {
                 }
                 _ => {
                     let id = self.write_global_variable(ir_module, var)?;
-                    GlobalVariable::new(id)
+                    let mut gvar = GlobalVariable::new(id);
+                    if var.space == crate::AddressSpace::Private
+                        && matches!(
+                            ir_module.types[var.ty].inner,
+                            crate::TypeInner::RayQuery { .. }
+                        )
+                    {
+                        gvar.ray_query_trackers = Some(self.write_private_ray_query_trackers());
+                    }
+                    gvar
                 }
             };
             self.global_variables.insert(handle, gvar);

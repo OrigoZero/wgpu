@@ -179,7 +179,7 @@ pub enum FunctionError {
     },
     #[error("Atomic operation is invalid")]
     InvalidAtomic(#[from] AtomicError),
-    #[error("Ray Query {0:?} is not a local variable")]
+    #[error("Ray Query {0:?} is not a local or private variable")]
     InvalidRayQueryExpression(Handle<crate::Expression>),
     #[error("Acceleration structure {0:?} is not a matching expression")]
     InvalidAccelerationStructure(Handle<crate::Expression>),
@@ -1997,26 +1997,36 @@ impl super::Validator {
         Ok(BlockInfo { stages })
     }
 
-    /// Check that `query` is a local variable of a `ray_query` type, and return
-    /// whether that type provides vertex positions.
+    /// Check that `query` is a variable of a `ray_query` type, local or in the
+    /// `private` address space, and return whether that type provides vertex
+    /// positions.
+    ///
+    /// A `private` ray query is one object per invocation that every function
+    /// of the module reaches, so several functions can trace through the same
+    /// query.
     fn validate_ray_query_variable(
         query: Handle<crate::Expression>,
         context: &BlockContext,
         span: crate::Span,
     ) -> Result<bool, WithSpan<FunctionError>> {
-        let query_var = match *context.get_expression(query) {
-            crate::Expression::LocalVariable(var) => &context.local_vars[var],
+        let query_ty = match *context.get_expression(query) {
+            crate::Expression::LocalVariable(var) => context.local_vars[var].ty,
+            crate::Expression::GlobalVariable(var)
+                if context.global_vars[var].space == crate::AddressSpace::Private =>
+            {
+                context.global_vars[var].ty
+            }
             ref other => {
                 log::error!("Unexpected ray query expression {other:?}");
                 return Err(FunctionError::InvalidRayQueryExpression(query)
                     .with_span_static(span, "invalid query expression"));
             }
         };
-        match context.types[query_var.ty].inner {
+        match context.types[query_ty].inner {
             crate::TypeInner::RayQuery { vertex_return } => Ok(vertex_return),
             ref other => {
                 log::error!("Unexpected ray query type {other:?}");
-                Err(FunctionError::InvalidRayQueryType(query_var.ty)
+                Err(FunctionError::InvalidRayQueryType(query_ty)
                     .with_span_static(span, "invalid query type"))
             }
         }

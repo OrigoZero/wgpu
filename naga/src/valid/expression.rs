@@ -1372,7 +1372,7 @@ impl super::Validator {
             } => match resolver[query] {
                 Ti::Pointer {
                     base,
-                    space: crate::AddressSpace::Function,
+                    space: crate::AddressSpace::Function | crate::AddressSpace::Private,
                 } => match resolver.types[base].inner {
                     Ti::RayQuery { .. } => ShaderStages::all(),
                     ref other => {
@@ -1414,7 +1414,7 @@ impl super::Validator {
             } => match resolver[query] {
                 Ti::Pointer {
                     base,
-                    space: crate::AddressSpace::Function,
+                    space: crate::AddressSpace::Function | crate::AddressSpace::Private,
                 } => match resolver.types[base].inner {
                     Ti::RayQuery {
                         vertex_return: true,

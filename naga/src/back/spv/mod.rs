@@ -621,7 +621,10 @@ enum LookupRaytracingFunction {
         payload: Handle<crate::GlobalVariable>,
     },
     HitObjectRecordMiss,
-    HitObjectRecordFromQuery,
+    HitObjectRecordFromQuery {
+        /// The storage class of the query and its trackers.
+        class: spirv::StorageClass,
+    },
     HitObjectExecuteShader {
         payload: Handle<crate::GlobalVariable>,
     },
@@ -779,6 +782,11 @@ struct GlobalVariable {
     ///
     /// [`var_id`]: GlobalVariable::var_id
     access_id: Word,
+
+    /// The trackers of a ray query in the private address space: two private
+    /// variables beside the query that its operations read and write, as a
+    /// local ray query's trackers are locals beside it.
+    ray_query_trackers: Option<RayQueryTrackers>,
 }
 
 impl GlobalVariable {
@@ -787,6 +795,7 @@ impl GlobalVariable {
             var_id: 0,
             handle_id: 0,
             access_id: 0,
+            ray_query_trackers: None,
         }
     }
 
@@ -795,6 +804,7 @@ impl GlobalVariable {
             var_id: id,
             handle_id: 0,
             access_id: 0,
+            ray_query_trackers: None,
         }
     }
 
@@ -883,6 +893,10 @@ struct BlockContext<'w> {
 
 #[derive(Clone, Copy)]
 struct RayQueryTrackers {
+    /// The storage class of the query and of both trackers: `Function` for a
+    /// local ray query, `Private` for one in the private address space. The
+    /// helper functions the operations call are written once per class.
+    class: spirv::StorageClass,
     // Initialization tracker
     initialized_tracker: Word,
     // Tracks the t max from ray query initialize.
@@ -1011,7 +1025,7 @@ pub struct Writer {
     // Just a temporary list of SPIR-V ids
     temp_list: Vec<Word>,
 
-    ray_query_functions: crate::FastHashMap<LookupRayQueryFunction, Word>,
+    ray_query_functions: crate::FastHashMap<(LookupRayQueryFunction, spirv::StorageClass), Word>,
 
     ray_tracing_functions: crate::FastHashMap<LookupRaytracingFunction, Word>,
 

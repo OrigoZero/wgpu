@@ -1,0 +1,728 @@
+(
+    types: [
+        (
+            name: None,
+            inner: RayQuery(
+                vertex_return: false,
+            ),
+        ),
+        (
+            name: None,
+            inner: AccelerationStructure(
+                vertex_return: false,
+            ),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Float,
+                width: 4,
+            )),
+        ),
+        (
+            name: Some("Output"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("visible"),
+                        ty: 2,
+                        binding: None,
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("t"),
+                        ty: 3,
+                        binding: None,
+                        offset: 4,
+                    ),
+                ],
+                span: 8,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Bi,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Bool,
+                width: 1,
+            )),
+        ),
+        (
+            name: None,
+            inner: Matrix(
+                columns: Quad,
+                rows: Tri,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("RayIntersection"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("kind"),
+                        ty: 2,
+                        binding: None,
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("t"),
+                        ty: 3,
+                        binding: None,
+                        offset: 4,
+                    ),
+                    (
+                        name: Some("instance_custom_data"),
+                        ty: 2,
+                        binding: None,
+                        offset: 8,
+                    ),
+                    (
+                        name: Some("instance_index"),
+                        ty: 2,
+                        binding: None,
+                        offset: 12,
+                    ),
+                    (
+                        name: Some("sbt_record_offset"),
+                        ty: 2,
+                        binding: None,
+                        offset: 16,
+                    ),
+                    (
+                        name: Some("geometry_index"),
+                        ty: 2,
+                        binding: None,
+                        offset: 20,
+                    ),
+                    (
+                        name: Some("primitive_index"),
+                        ty: 2,
+                        binding: None,
+                        offset: 24,
+                    ),
+                    (
+                        name: Some("barycentrics"),
+                        ty: 6,
+                        binding: None,
+                        offset: 28,
+                    ),
+                    (
+                        name: Some("front_face"),
+                        ty: 7,
+                        binding: None,
+                        offset: 36,
+                    ),
+                    (
+                        name: Some("object_to_world"),
+                        ty: 8,
+                        binding: None,
+                        offset: 48,
+                    ),
+                    (
+                        name: Some("world_to_object"),
+                        ty: 8,
+                        binding: None,
+                        offset: 112,
+                    ),
+                ],
+                span: 176,
+            ),
+        ),
+        (
+            name: Some("RayDesc"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("flags"),
+                        ty: 2,
+                        binding: None,
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("cull_mask"),
+                        ty: 2,
+                        binding: None,
+                        offset: 4,
+                    ),
+                    (
+                        name: Some("tmin"),
+                        ty: 3,
+                        binding: None,
+                        offset: 8,
+                    ),
+                    (
+                        name: Some("tmax"),
+                        ty: 3,
+                        binding: None,
+                        offset: 12,
+                    ),
+                    (
+                        name: Some("origin"),
+                        ty: 5,
+                        binding: None,
+                        offset: 16,
+                    ),
+                    (
+                        name: Some("dir"),
+                        ty: 5,
+                        binding: None,
+                        offset: 32,
+                    ),
+                ],
+                span: 48,
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: Some(10),
+        ray_intersection: Some(9),
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [
+        (
+            name: Some("rq"),
+            space: Private,
+            binding: None,
+            ty: 0,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("acc_struct"),
+            space: Handle,
+            binding: Some((
+                group: 0,
+                binding: 0,
+            )),
+            ty: 1,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("output"),
+            space: Storage(
+                access: ("LOAD | STORE"),
+            ),
+            binding: Some((
+                group: 0,
+                binding: 1,
+            )),
+            ty: 4,
+            init: None,
+            memory_decorations: (""),
+        ),
+    ],
+    global_expressions: [],
+    functions: [
+        (
+            name: Some("trace_closest"),
+            arguments: [
+                (
+                    name: Some("pos"),
+                    ty: 5,
+                    binding: None,
+                ),
+                (
+                    name: Some("dir"),
+                    ty: 5,
+                    binding: None,
+                ),
+            ],
+            result: Some((
+                ty: 9,
+                binding: None,
+            )),
+            local_variables: [],
+            expressions: [
+                FunctionArgument(0),
+                FunctionArgument(1),
+                GlobalVariable(0),
+                GlobalVariable(1),
+                Literal(U32(0)),
+                Literal(U32(255)),
+                Literal(F32(0.1)),
+                Literal(F32(100.0)),
+                Compose(
+                    ty: 10,
+                    components: [
+                        4,
+                        5,
+                        6,
+                        7,
+                        0,
+                        1,
+                    ],
+                ),
+                GlobalVariable(0),
+                RayQueryProceedResult,
+                GlobalVariable(0),
+                RayQueryGetIntersection(
+                    query: 11,
+                    committed: false,
+                ),
+                AccessIndex(
+                    base: 12,
+                    index: 0,
+                ),
+                Literal(U32(1)),
+                Binary(
+                    op: Equal,
+                    left: 13,
+                    right: 14,
+                ),
+                GlobalVariable(0),
+                GlobalVariable(0),
+                RayQueryGetIntersection(
+                    query: 17,
+                    committed: true,
+                ),
+            ],
+            named_expressions: {
+                0: "pos",
+                1: "dir",
+                12: "candidate",
+            },
+            body: [
+                Emit((
+                    start: 8,
+                    end: 9,
+                )),
+                RayQuery(
+                    query: 2,
+                    fun: Initialize(
+                        acceleration_structure: 3,
+                        descriptor: 8,
+                    ),
+                ),
+                Loop(
+                    body: [
+                        RayQuery(
+                            query: 9,
+                            fun: Proceed(
+                                result: 10,
+                            ),
+                        ),
+                        If(
+                            condition: 10,
+                            accept: [],
+                            reject: [
+                                Break,
+                            ],
+                        ),
+                        Block([
+                            Emit((
+                                start: 12,
+                                end: 13,
+                            )),
+                            Emit((
+                                start: 13,
+                                end: 14,
+                            )),
+                            Emit((
+                                start: 15,
+                                end: 16,
+                            )),
+                            If(
+                                condition: 15,
+                                accept: [
+                                    RayQuery(
+                                        query: 16,
+                                        fun: ConfirmIntersection,
+                                    ),
+                                ],
+                                reject: [],
+                            ),
+                        ]),
+                    ],
+                    continuing: [],
+                    break_if: None,
+                ),
+                Emit((
+                    start: 18,
+                    end: 19,
+                )),
+                Return(
+                    value: Some(18),
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+        (
+            name: Some("trace_any"),
+            arguments: [
+                (
+                    name: Some("pos"),
+                    ty: 5,
+                    binding: None,
+                ),
+                (
+                    name: Some("dir"),
+                    ty: 5,
+                    binding: None,
+                ),
+            ],
+            result: Some((
+                ty: 7,
+                binding: None,
+            )),
+            local_variables: [],
+            expressions: [
+                FunctionArgument(0),
+                FunctionArgument(1),
+                GlobalVariable(0),
+                GlobalVariable(1),
+                Literal(U32(4)),
+                Literal(U32(255)),
+                Literal(F32(0.1)),
+                Literal(F32(100.0)),
+                Compose(
+                    ty: 10,
+                    components: [
+                        4,
+                        5,
+                        6,
+                        7,
+                        0,
+                        1,
+                    ],
+                ),
+                GlobalVariable(0),
+                RayQueryProceedResult,
+                GlobalVariable(0),
+                RayQueryGetIntersection(
+                    query: 11,
+                    committed: true,
+                ),
+                AccessIndex(
+                    base: 12,
+                    index: 0,
+                ),
+                Literal(U32(0)),
+                Binary(
+                    op: NotEqual,
+                    left: 13,
+                    right: 14,
+                ),
+            ],
+            named_expressions: {
+                0: "pos",
+                1: "dir",
+            },
+            body: [
+                Emit((
+                    start: 8,
+                    end: 9,
+                )),
+                RayQuery(
+                    query: 2,
+                    fun: Initialize(
+                        acceleration_structure: 3,
+                        descriptor: 8,
+                    ),
+                ),
+                Loop(
+                    body: [
+                        RayQuery(
+                            query: 9,
+                            fun: Proceed(
+                                result: 10,
+                            ),
+                        ),
+                        If(
+                            condition: 10,
+                            accept: [],
+                            reject: [
+                                Break,
+                            ],
+                        ),
+                        Block([]),
+                    ],
+                    continuing: [],
+                    break_if: None,
+                ),
+                Emit((
+                    start: 12,
+                    end: 14,
+                )),
+                Emit((
+                    start: 15,
+                    end: 16,
+                )),
+                Return(
+                    value: Some(15),
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+    ],
+    entry_points: [
+        (
+            name: "main",
+            stage: Compute,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("main"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    Literal(F32(0.0)),
+                    Splat(
+                        size: Tri,
+                        value: 0,
+                    ),
+                    Literal(F32(0.0)),
+                    Literal(F32(1.0)),
+                    Literal(F32(0.0)),
+                    Compose(
+                        ty: 5,
+                        components: [
+                            2,
+                            3,
+                            4,
+                        ],
+                    ),
+                    CallResult(0),
+                    AccessIndex(
+                        base: 6,
+                        index: 1,
+                    ),
+                    Binary(
+                        op: Multiply,
+                        left: 5,
+                        right: 7,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 1,
+                        right: 8,
+                    ),
+                    Literal(F32(0.0)),
+                    Literal(F32(0.0)),
+                    Literal(F32(1.0)),
+                    Compose(
+                        ty: 5,
+                        components: [
+                            10,
+                            11,
+                            12,
+                        ],
+                    ),
+                    CallResult(1),
+                    GlobalVariable(0),
+                    GlobalVariable(1),
+                    Literal(U32(0)),
+                    Literal(U32(255)),
+                    Unary(
+                        op: Negate,
+                        expr: 5,
+                    ),
+                    Literal(F32(0.1)),
+                    Literal(F32(100.0)),
+                    Compose(
+                        ty: 10,
+                        components: [
+                            17,
+                            18,
+                            20,
+                            21,
+                            1,
+                            19,
+                        ],
+                    ),
+                    GlobalVariable(0),
+                    RayQueryGetIntersection(
+                        query: 23,
+                        committed: false,
+                    ),
+                    AccessIndex(
+                        base: 24,
+                        index: 0,
+                    ),
+                    Literal(U32(3)),
+                    Binary(
+                        op: Equal,
+                        left: 25,
+                        right: 26,
+                    ),
+                    GlobalVariable(0),
+                    Literal(F32(10.0)),
+                    GlobalVariable(0),
+                    GlobalVariable(2),
+                    AccessIndex(
+                        base: 31,
+                        index: 0,
+                    ),
+                    Unary(
+                        op: LogicalNot,
+                        expr: 14,
+                    ),
+                    As(
+                        expr: 33,
+                        target: (
+                            kind: Uint,
+                            width: 4,
+                        ),
+                    ),
+                    GlobalVariable(2),
+                    AccessIndex(
+                        base: 35,
+                        index: 1,
+                    ),
+                    AccessIndex(
+                        base: 6,
+                        index: 1,
+                    ),
+                ],
+                named_expressions: {
+                    1: "pos",
+                    5: "dir",
+                    6: "hit",
+                    14: "shadowed",
+                    24: "candidate",
+                },
+                body: [
+                    Emit((
+                        start: 1,
+                        end: 2,
+                    )),
+                    Emit((
+                        start: 5,
+                        end: 6,
+                    )),
+                    Call(
+                        function: 0,
+                        arguments: [
+                            1,
+                            5,
+                        ],
+                        result: Some(6),
+                    ),
+                    Emit((
+                        start: 7,
+                        end: 10,
+                    )),
+                    Emit((
+                        start: 13,
+                        end: 14,
+                    )),
+                    Call(
+                        function: 1,
+                        arguments: [
+                            9,
+                            13,
+                        ],
+                        result: Some(14),
+                    ),
+                    Emit((
+                        start: 19,
+                        end: 20,
+                    )),
+                    Emit((
+                        start: 22,
+                        end: 23,
+                    )),
+                    RayQuery(
+                        query: 15,
+                        fun: Initialize(
+                            acceleration_structure: 16,
+                            descriptor: 22,
+                        ),
+                    ),
+                    Emit((
+                        start: 24,
+                        end: 25,
+                    )),
+                    Emit((
+                        start: 25,
+                        end: 26,
+                    )),
+                    Emit((
+                        start: 27,
+                        end: 28,
+                    )),
+                    If(
+                        condition: 27,
+                        accept: [
+                            RayQuery(
+                                query: 28,
+                                fun: GenerateIntersection(
+                                    hit_t: 29,
+                                ),
+                            ),
+                        ],
+                        reject: [
+                            RayQuery(
+                                query: 30,
+                                fun: Terminate,
+                            ),
+                        ],
+                    ),
+                    Emit((
+                        start: 32,
+                        end: 35,
+                    )),
+                    Store(
+                        pointer: 32,
+                        value: 34,
+                    ),
+                    Emit((
+                        start: 36,
+                        end: 38,
+                    )),
+                    Store(
+                        pointer: 36,
+                        value: 37,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)
