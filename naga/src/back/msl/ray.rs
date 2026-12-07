@@ -310,6 +310,17 @@ impl<W: Write> Writer<W> {
                         "{inner_level}params.accept_any_intersection((desc.flags & {flag}) != 0);"
                     )?;
                 }
+                {
+                    // The face of a triangle the ray culls, which an instance
+                    // whose options disable culling is met from regardless.
+                    let f_back = back::RayFlag::CULL_BACK_FACING.bits();
+                    let f_front = back::RayFlag::CULL_FRONT_FACING.bits();
+                    writeln!(self.out, "{inner_level}params.set_triangle_cull_mode(
+{inner_level}{INDENT}(desc.flags & {f_back}) != 0 ? {RT_NAMESPACE}::triangle_cull_mode::back : (
+{inner_level}{INDENT}{INDENT}(desc.flags & {f_front}) != 0 ? {RT_NAMESPACE}::triangle_cull_mode::front : {RT_NAMESPACE}::triangle_cull_mode::none
+{inner_level}{INDENT})
+{inner_level});")?;
+                }
 
                 writeln!(
                     self.out,
