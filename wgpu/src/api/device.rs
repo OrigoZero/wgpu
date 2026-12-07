@@ -893,6 +893,21 @@ impl Device {
         self.inner.memory_budget()
     }
 
+    /// The scratch memory the device holds for acceleration structure builds:
+    /// the buffers builds in flight hold and the free ones it keeps for the
+    /// next builds, and the most it has held at once.
+    pub fn acceleration_structure_scratch(&self) -> wgt::AccelerationStructureScratchReport {
+        self.inner.acceleration_structure_scratch()
+    }
+
+    /// Destroy the free scratch buffers the device keeps for acceleration
+    /// structure builds, for an application that has stopped building them.
+    /// The buffers builds in flight hold go back to the pool when their builds
+    /// are done.
+    pub fn release_free_acceleration_structure_scratch(&self) {
+        self.inner.release_free_acceleration_structure_scratch();
+    }
+
     /// Get the [`wgpu_hal`] device from this `Device`.
     ///
     /// Find the Api struct corresponding to the active backend in [`wgpu_hal::api`],

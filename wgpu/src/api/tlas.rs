@@ -162,6 +162,12 @@ impl Tlas {
         self.inner.request_rebuild();
     }
 
+    /// The device memory this TLAS takes, and the scratch memory a build and
+    /// an update of it take, as the device sized them when it was created.
+    pub fn sizes(&self) -> crate::AccelerationStructureSizes {
+        self.inner.sizes()
+    }
+
     /// The instances written since the last build, which the build hands to
     /// the device.
     #[cfg_attr(not(wgpu_core), expect(dead_code))]

@@ -241,6 +241,8 @@ pub trait DeviceInterface: CommonTraits {
     fn get_internal_counters(&self) -> crate::InternalCounters;
     fn generate_allocator_report(&self) -> Option<crate::AllocatorReport>;
     fn memory_budget(&self) -> Result<crate::MemoryBudgetReport, crate::MemoryBudgetUnavailable>;
+    fn acceleration_structure_scratch(&self) -> crate::AccelerationStructureScratchReport;
+    fn release_free_acceleration_structure_scratch(&self);
 
     fn destroy(&self);
 }
@@ -370,9 +372,11 @@ pub trait BlasInterface: CommonTraits {
     fn prepare_compact_async(&self, callback: BlasCompactCallback);
     fn ready_for_compaction(&self) -> bool;
     fn request_rebuild(&self);
+    fn sizes(&self) -> crate::AccelerationStructureSizes;
 }
 pub trait TlasInterface: CommonTraits {
     fn request_rebuild(&self);
+    fn sizes(&self) -> crate::AccelerationStructureSizes;
 }
 pub trait QuerySetInterface: CommonTraits {
     fn destroy(&self);

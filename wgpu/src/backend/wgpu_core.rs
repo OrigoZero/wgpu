@@ -1620,6 +1620,14 @@ impl dispatch::DeviceInterface for CoreDevice {
         self.wgpu_device.memory_budget()
     }
 
+    fn acceleration_structure_scratch(&self) -> wgt::AccelerationStructureScratchReport {
+        self.wgpu_device.acceleration_structure_scratch()
+    }
+
+    fn release_free_acceleration_structure_scratch(&self) {
+        self.wgpu_device.release_free_acceleration_structure_scratch();
+    }
+
     fn destroy(&self) {
         self.wgpu_device.destroy();
     }
@@ -2186,11 +2194,19 @@ impl dispatch::BlasInterface for CoreBlas {
     fn request_rebuild(&self) {
         self.wgpu_blas.request_rebuild();
     }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_blas.sizes()
+    }
 }
 
 impl dispatch::TlasInterface for CoreTlas {
     fn request_rebuild(&self) {
         self.wgpu_tlas.request_rebuild();
+    }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_tlas.sizes()
     }
 }
 

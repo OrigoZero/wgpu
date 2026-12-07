@@ -3298,6 +3298,15 @@ impl dispatch::DeviceInterface for WebDevice {
         ))
     }
 
+    fn acceleration_structure_scratch(&self) -> wgt::AccelerationStructureScratchReport {
+        // WebGPU builds no acceleration structure, so it holds no scratch for one.
+        wgt::AccelerationStructureScratchReport::default()
+    }
+
+    fn release_free_acceleration_structure_scratch(&self) {
+        // WebGPU builds no acceleration structure, so it holds no scratch to release.
+    }
+
     fn destroy(&self) {
         self.inner.destroy();
     }
@@ -3689,6 +3698,9 @@ impl dispatch::BlasInterface for WebBlas {
     fn request_rebuild(&self) {
         unimplemented!("Raytracing not implemented for web")
     }
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        unimplemented!("Raytracing not implemented for web")
+    }
 }
 impl Drop for WebBlas {
     fn drop(&mut self) {
@@ -3698,6 +3710,9 @@ impl Drop for WebBlas {
 
 impl dispatch::TlasInterface for WebTlas {
     fn request_rebuild(&self) {
+        unimplemented!("Raytracing not implemented for web")
+    }
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
         unimplemented!("Raytracing not implemented for web")
     }
 }

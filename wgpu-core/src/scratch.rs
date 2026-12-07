@@ -34,9 +34,34 @@ struct FreeScratch {
 #[derive(Debug, Default)]
 pub(crate) struct ScratchPool {
     free: Vec<FreeScratch>,
+    /// Bytes of every scratch buffer the device holds: taken by a build or
+    /// free in the pool.
+    held: u64,
+    /// The most bytes `held` has reached.
+    peak: u64,
 }
 
 impl ScratchPool {
+    /// The scratch memory the device holds, and the most it has held.
+    pub(crate) fn report(&self) -> wgt::AccelerationStructureScratchReport {
+        wgt::AccelerationStructureScratchReport {
+            held_bytes: self.held,
+            peak_bytes: self.peak,
+        }
+    }
+
+    /// Count a scratch buffer of `size` bytes the device created.
+    fn created(&mut self, size: u64) {
+        self.held += size;
+        self.peak = self.peak.max(self.held);
+    }
+
+    /// Destroy a scratch buffer of `size` bytes and stop counting it.
+    fn destroy(&mut self, device: &dyn hal::DynDevice, raw: Box<dyn hal::DynBuffer>, size: u64) {
+        self.held = self.held.saturating_sub(size);
+        unsafe { device.destroy_buffer(raw) };
+    }
+
     /// The smallest free buffer of at least `size` bytes, if the pool holds
     /// one. Every other free buffer goes one acquisition idler, and one idle
     /// for too long is destroyed.
@@ -58,7 +83,7 @@ impl ScratchPool {
             self.free[i].idle += 1;
             if self.free[i].idle > SCRATCH_POOL_IDLE_ACQUISITIONS {
                 let f = self.free.swap_remove(i);
-                unsafe { device.destroy_buffer(f.raw) };
+                self.destroy(device, f.raw, f.size);
             } else {
                 i += 1;
             }
@@ -77,10 +102,10 @@ impl ScratchPool {
             match smallest {
                 Some((i, smallest)) if smallest < size => {
                     let f = self.free.swap_remove(i);
-                    unsafe { device.destroy_buffer(f.raw) };
+                    self.destroy(device, f.raw, f.size);
                 }
                 _ => {
-                    unsafe { device.destroy_buffer(raw) };
+                    self.destroy(device, raw, size);
                     return;
                 }
             }
@@ -90,8 +115,8 @@ impl ScratchPool {
 
     /// Destroy every free buffer.
     pub(crate) fn dispose(&mut self, device: &dyn hal::DynDevice) {
-        for f in self.free.drain(..) {
-            unsafe { device.destroy_buffer(f.raw) };
+        for f in core::mem::take(&mut self.free) {
+            self.destroy(device, f.raw, f.size);
         }
     }
 }
@@ -124,6 +149,7 @@ impl ScratchBuffer {
                         })
                         .map_err(DeviceError::from_hal)?
                 };
+                device.scratch_pool.lock().created(size);
                 (raw, size)
             }
         };

@@ -336,6 +336,12 @@ impl DeviceInterface for CustomDevice {
         ))
     }
 
+    fn acceleration_structure_scratch(&self) -> wgpu::AccelerationStructureScratchReport {
+        wgpu::AccelerationStructureScratchReport::default()
+    }
+
+    fn release_free_acceleration_structure_scratch(&self) {}
+
     fn destroy(&self) {
         unimplemented!()
     }
