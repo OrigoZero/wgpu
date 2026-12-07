@@ -342,6 +342,7 @@ pub struct TlasInstance<'a, Blas = Arc<resource::Blas>> {
     pub custom_data: u32,
     pub mask: u8,
     pub intersection_index: u32,
+    pub flags: wgt::TlasInstanceFlags,
 }
 
 /// The instances of a TLAS written since its last build, each with its index.
@@ -490,6 +491,7 @@ pub struct OwnedTlasInstance<R: ReferenceType> {
     pub custom_data: u32,
     pub mask: u8,
     pub intersection_index: u32,
+    pub flags: wgt::TlasInstanceFlags,
 }
 
 pub type ArcTlasInstance = OwnedTlasInstance<ArcReferences>;

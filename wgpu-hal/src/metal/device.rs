@@ -2360,7 +2360,8 @@ impl crate::Device for super::Device {
                     },
                 ],
             },
-            options: MTLAccelerationStructureInstanceOptions::None,
+            // `wgt::TlasInstanceFlags` states the bits Metal's options do.
+            options: MTLAccelerationStructureInstanceOptions(u32::from(instance.flags.bits())),
             mask: instance.mask as u32,
             intersectionFunctionTableOffset: instance.pipeline_intersection_data_offset,
             userID: instance.custom_data,

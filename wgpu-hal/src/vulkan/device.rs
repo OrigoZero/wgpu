@@ -3316,7 +3316,8 @@ impl crate::Device for super::Device {
                 | (u32::from(instance.mask) << 24),
             shader_binding_table_record_offset_and_flags: (instance
                 .pipeline_intersection_data_offset
-                & MAX_U24),
+                & MAX_U24)
+                | (u32::from(instance.flags.bits()) << 24),
             acceleration_structure_reference: instance.blas_address,
         };
         to_extend.extend_from_slice(bytemuck::bytes_of(&temp))
