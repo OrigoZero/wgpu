@@ -194,6 +194,10 @@ pub trait DeviceInterface: CommonTraits {
         &self,
         desc: &crate::ComputePipelineDescriptor<'_>,
     ) -> Pin<Box<dyn CreateComputePipelineFuture>>;
+    fn create_mesh_pipeline_async(
+        &self,
+        desc: &crate::MeshPipelineDescriptor<'_>,
+    ) -> Pin<Box<dyn CreateRenderPipelineFuture>>;
     unsafe fn create_pipeline_cache(
         &self,
         desc: &crate::PipelineCacheDescriptor<'_>,

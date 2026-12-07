@@ -1314,83 +1314,32 @@ impl dispatch::DeviceInterface for CoreDevice {
         &self,
         desc: &crate::MeshPipelineDescriptor<'_>,
     ) -> dispatch::DispatchRenderPipeline {
-        use wgc::pipeline as pipe;
-
-        let mesh_constants = desc
-            .mesh
-            .compilation_options
-            .constants
-            .iter()
-            .map(|&(key, value)| (String::from(key), value))
-            .collect();
-        let descriptor = pipe::MeshPipelineDescriptor {
-            label: desc.label.map(Borrowed),
-            task: desc.task.as_ref().map(|task| {
-                let task_constants = task
-                    .compilation_options
-                    .constants
-                    .iter()
-                    .map(|&(key, value)| (String::from(key), value))
-                    .collect();
-                pipe::TaskState {
-                    stage: pipe::ProgrammableStageDescriptor {
-                        module: task.module.inner.as_core().wgpu_shader_module.clone(),
-                        entry_point: task.entry_point.map(Borrowed),
-                        constants: task_constants,
-                        zero_initialize_workgroup_memory: desc
-                            .mesh
-                            .compilation_options
-                            .zero_initialize_workgroup_memory,
-                    },
-                }
-            }),
-            mesh: pipe::MeshState {
-                stage: pipe::ProgrammableStageDescriptor {
-                    module: desc.mesh.module.inner.as_core().wgpu_shader_module.clone(),
-                    entry_point: desc.mesh.entry_point.map(Borrowed),
-                    constants: mesh_constants,
-                    zero_initialize_workgroup_memory: desc
-                        .mesh
-                        .compilation_options
-                        .zero_initialize_workgroup_memory,
-                },
-            },
-            layout: desc
-                .layout
-                .map(|layout| layout.inner.as_core().wgpu_pipeline_layout.clone()),
-            primitive: desc.primitive,
-            depth_stencil: desc.depth_stencil.clone(),
-            multisample: desc.multisample,
-            fragment: desc.fragment.as_ref().map(|frag| {
-                let frag_constants = frag
-                    .compilation_options
-                    .constants
-                    .iter()
-                    .map(|&(key, value)| (String::from(key), value))
-                    .collect();
-                pipe::FragmentState {
-                    stage: pipe::ProgrammableStageDescriptor {
-                        module: frag.module.inner.as_core().wgpu_shader_module.clone(),
-                        entry_point: frag.entry_point.map(Borrowed),
-                        constants: frag_constants,
-                        zero_initialize_workgroup_memory: frag
-                            .compilation_options
-                            .zero_initialize_workgroup_memory,
-                    },
-                    targets: Borrowed(frag.targets),
-                }
-            }),
-            multiview: desc.multiview,
-            cache: desc
-                .cache
-                .map(|cache| cache.inner.as_core().wgpu_pipeline_cache.clone()),
-        };
-
-        let wgpu_render_pipeline = self.wgpu_device.create_render_pipeline(descriptor.into());
+        let wgpu_render_pipeline = Self::with_mesh_pipeline_descriptor(desc, |descriptor| {
+            self.wgpu_device.create_render_pipeline(descriptor)
+        });
         CoreRenderPipeline {
             wgpu_render_pipeline,
         }
         .into()
+    }
+
+    fn create_mesh_pipeline_async(
+        &self,
+        desc: &crate::MeshPipelineDescriptor<'_>,
+    ) -> Pin<Box<dyn dispatch::CreateRenderPipelineFuture>> {
+        let result = Self::with_mesh_pipeline_descriptor(desc, |descriptor| {
+            self.wgpu_device.create_render_pipeline_or_error(descriptor)
+        })
+        .map(|wgpu_render_pipeline| {
+            CoreRenderPipeline {
+                wgpu_render_pipeline,
+            }
+            .into()
+        })
+        .map_err(|cause| crate::PipelineCreationError {
+            message: format_error(&cause),
+        });
+        Box::pin(ready(result))
     }
 
     fn create_compute_pipeline(
@@ -1758,6 +1707,87 @@ impl CoreDevice {
                 .cache
                 .map(|cache| cache.inner.as_core().wgpu_pipeline_cache.clone()),
         })
+    }
+
+    /// Hand `f` the wgpu-core descriptor `desc` maps to, the one the
+    /// synchronous and the asynchronous mesh pipeline creation share.
+    fn with_mesh_pipeline_descriptor<R>(
+        desc: &crate::MeshPipelineDescriptor<'_>,
+        f: impl FnOnce(wgc::pipeline::ResolvedGeneralRenderPipelineDescriptor<'_>) -> R,
+    ) -> R {
+        use wgc::pipeline as pipe;
+
+        let mesh_constants = desc
+            .mesh
+            .compilation_options
+            .constants
+            .iter()
+            .map(|&(key, value)| (String::from(key), value))
+            .collect();
+        let descriptor = pipe::MeshPipelineDescriptor {
+            label: desc.label.map(Borrowed),
+            task: desc.task.as_ref().map(|task| {
+                let task_constants = task
+                    .compilation_options
+                    .constants
+                    .iter()
+                    .map(|&(key, value)| (String::from(key), value))
+                    .collect();
+                pipe::TaskState {
+                    stage: pipe::ProgrammableStageDescriptor {
+                        module: task.module.inner.as_core().wgpu_shader_module.clone(),
+                        entry_point: task.entry_point.map(Borrowed),
+                        constants: task_constants,
+                        zero_initialize_workgroup_memory: desc
+                            .mesh
+                            .compilation_options
+                            .zero_initialize_workgroup_memory,
+                    },
+                }
+            }),
+            mesh: pipe::MeshState {
+                stage: pipe::ProgrammableStageDescriptor {
+                    module: desc.mesh.module.inner.as_core().wgpu_shader_module.clone(),
+                    entry_point: desc.mesh.entry_point.map(Borrowed),
+                    constants: mesh_constants,
+                    zero_initialize_workgroup_memory: desc
+                        .mesh
+                        .compilation_options
+                        .zero_initialize_workgroup_memory,
+                },
+            },
+            layout: desc
+                .layout
+                .map(|layout| layout.inner.as_core().wgpu_pipeline_layout.clone()),
+            primitive: desc.primitive,
+            depth_stencil: desc.depth_stencil.clone(),
+            multisample: desc.multisample,
+            fragment: desc.fragment.as_ref().map(|frag| {
+                let frag_constants = frag
+                    .compilation_options
+                    .constants
+                    .iter()
+                    .map(|&(key, value)| (String::from(key), value))
+                    .collect();
+                pipe::FragmentState {
+                    stage: pipe::ProgrammableStageDescriptor {
+                        module: frag.module.inner.as_core().wgpu_shader_module.clone(),
+                        entry_point: frag.entry_point.map(Borrowed),
+                        constants: frag_constants,
+                        zero_initialize_workgroup_memory: frag
+                            .compilation_options
+                            .zero_initialize_workgroup_memory,
+                    },
+                    targets: Borrowed(frag.targets),
+                }
+            }),
+            multiview: desc.multiview,
+            cache: desc
+                .cache
+                .map(|cache| cache.inner.as_core().wgpu_pipeline_cache.clone()),
+        };
+
+        f(descriptor.into())
     }
 
     /// The compute-pipeline half of [`Self::with_render_pipeline_descriptor`].

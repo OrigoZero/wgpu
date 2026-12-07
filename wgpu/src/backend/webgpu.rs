@@ -2939,6 +2939,15 @@ impl dispatch::DeviceInterface for WebDevice {
         ))
     }
 
+    fn create_mesh_pipeline_async(
+        &self,
+        _desc: &crate::MeshPipelineDescriptor<'_>,
+    ) -> Pin<Box<dyn dispatch::CreateRenderPipelineFuture>> {
+        Box::pin(core::future::ready(Err(crate::PipelineCreationError {
+            message: "WebGPU has no mesh shaders: a mesh pipeline needs Features::EXPERIMENTAL_MESH_SHADER, which no browser device holds".into(),
+        })))
+    }
+
     unsafe fn create_pipeline_cache(
         &self,
         _desc: &crate::PipelineCacheDescriptor<'_>,

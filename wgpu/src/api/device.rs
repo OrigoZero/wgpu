@@ -348,6 +348,24 @@ impl Device {
         async move { pipeline.await.map(|inner| ComputePipeline { inner }) }
     }
 
+    /// Creates a mesh shader based [`RenderPipeline`], resolving once the
+    /// implementation has finished compiling it. See
+    /// [`Device::create_render_pipeline_async`]: on the native backends the
+    /// driver compiles it inside this call, on the calling thread, and a
+    /// pipeline that cannot be created is reported through the future's
+    /// [`Err`]. WebGPU has no mesh shaders, so on the WebGPU backend the
+    /// future resolves to that error.
+    ///
+    /// Requires [`Features::EXPERIMENTAL_MESH_SHADER`].
+    pub fn create_mesh_pipeline_async(
+        &self,
+        desc: &MeshPipelineDescriptor<'_>,
+    ) -> impl Future<Output = Result<RenderPipeline, PipelineCreationError>> + WasmNotSend + 'static
+    {
+        let pipeline = self.inner.create_mesh_pipeline_async(desc);
+        async move { pipeline.await.map(|inner| RenderPipeline { inner }) }
+    }
+
     /// Creates a [`Buffer`].
     #[must_use]
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {

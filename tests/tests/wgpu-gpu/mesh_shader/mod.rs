@@ -20,6 +20,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_PIPELINE_BASIC_MESH_NO_DRAW,
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
         MESH_SHADER_HINTS,
+        MESH_PIPELINE_ASYNC,
     ]);
 }
 
@@ -591,4 +592,90 @@ pub static MESH_SHADER_HINTS: GpuTestConfiguration = GpuTestConfiguration::new()
         assert!(hints.max_mesh_output_memory_size >= 32 * 1024, "{hints:?}");
         assert!(hints.mesh_output_per_vertex_granularity >= 1, "{hints:?}");
         assert!(hints.mesh_output_per_primitive_granularity >= 1, "{hints:?}");
+    });
+
+/// `create_mesh_pipeline_async` resolves to a pipeline that draws, and a
+/// pipeline the device cannot create resolves to an error carrying the
+/// device's reason, with nothing raised in the device's error scopes.
+#[apply(gpu_test!)]
+pub static MESH_PIPELINE_ASYNC: GpuTestConfiguration = default_gpu_test_config(DrawType::Standard)
+    .run_sync(|ctx| {
+        let device = &ctx.device;
+        let (_depth_image, depth_view, depth_state) = create_depth(device);
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let descriptor = |entry_point| wgpu::MeshPipelineDescriptor {
+            label: Some("mesh-pipeline-async"),
+            layout: Some(&layout),
+            task: Some(wgpu::TaskState {
+                module: &shader,
+                entry_point: Some("ts_main"),
+                compilation_options: Default::default(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state.clone()),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        };
+
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let refused =
+            pollster::block_on(device.create_mesh_pipeline_async(&descriptor("ms_no_such_entry")));
+        let pipeline =
+            pollster::block_on(device.create_mesh_pipeline_async(&descriptor("ms_main")))
+                .expect("the mesh pipeline is created");
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.draw_mesh_tasks(1, 1, 1);
+        }
+        ctx.queue.submit(Some(encoder.finish()));
+        ctx.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        assert!(
+            pollster::block_on(scope.pop()).is_none(),
+            "neither creation raised an error in the device's scopes"
+        );
+        let error = refused.expect_err("a missing entry point refuses the pipeline");
+        assert!(
+            error.message().contains("ms_no_such_entry"),
+            "the error names the entry point: {}",
+            error.message()
+        );
     });
