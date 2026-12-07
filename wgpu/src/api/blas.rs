@@ -30,6 +30,9 @@ static_assertions::assert_impl_all!(AccelerationStructureFlags: Send, Sync);
 /// Flags for a geometry inside a bottom level acceleration structure.
 pub type AccelerationStructureGeometryFlags = wgt::AccelerationStructureGeometryFlags;
 static_assertions::assert_impl_all!(AccelerationStructureGeometryFlags: Send, Sync);
+/// How a ray meets the triangles of one TLAS instance. See [`TlasInstance::flags`].
+pub type TlasInstanceFlags = wgt::TlasInstanceFlags;
+static_assertions::assert_impl_all!(TlasInstanceFlags: Send, Sync);
 
 /// Update mode for acceleration structure builds.
 pub type AccelerationStructureUpdateMode = wgt::AccelerationStructureUpdateMode;
@@ -72,6 +75,10 @@ pub struct TlasInstance {
     ///
     /// [`Features::EXPERIMENTAL_RAY_TRACING_PIPELINES`]: wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES
     pub intersection_index: u32,
+    /// How a ray meets the instance's triangles: which face is its front,
+    /// whether a ray's face culling applies to it, and whether its geometry is
+    /// met as opaque. Empty for the device's defaults.
+    pub flags: TlasInstanceFlags,
 }
 
 impl TlasInstance {
@@ -119,7 +126,15 @@ impl TlasInstance {
             custom_data,
             mask,
             intersection_index,
+            flags: TlasInstanceFlags::empty(),
         }
+    }
+
+    /// The same instance with `flags` in place of the flags it held.
+    #[must_use]
+    pub fn with_flags(mut self, flags: TlasInstanceFlags) -> Self {
+        self.flags = flags;
+        self
     }
 
     /// Set the bottom level acceleration structure.

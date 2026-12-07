@@ -3387,6 +3387,8 @@ pub struct TlasInstance {
     /// The offset for the index into the intersection hit
     /// group calculation. Number is in hit groups.
     pub pipeline_intersection_data_offset: u32,
+    /// How a ray meets the instance's triangles.
+    pub flags: wgt::TlasInstanceFlags,
 }
 
 #[cfg(dx12)]

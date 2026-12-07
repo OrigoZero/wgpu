@@ -181,6 +181,33 @@ bitflags::bitflags!(
     }
 );
 
+bitflags::bitflags!(
+    /// How a ray meets the triangles of one TLAS instance.
+    ///
+    /// The bits are the ones Vulkan (`VkGeometryInstanceFlagBitsKHR`), D3D12
+    /// (`D3D12_RAYTRACING_INSTANCE_FLAGS`) and Metal
+    /// (`MTLAccelerationStructureInstanceOptions`) state for an instance.
+    #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+    #[cfg_attr(feature = "serde", serde(transparent))]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct TlasInstanceFlags: u8 {
+        /// The instance's triangles are met from both faces, whatever face a
+        /// ray's `CULL_BACK_FACING` or `CULL_FRONT_FACING` flag culls.
+        const TRIANGLE_FACING_CULL_DISABLE = 1 << 0;
+        /// The instance's triangles take the other face as their front: a
+        /// triangle a ray meets from its front face is met from its back, and
+        /// the reverse. Facing is decided in object space, so an instance
+        /// transform that mirrors does not change it.
+        const TRIANGLE_FLIP_FACING = 1 << 1;
+        /// Every geometry of the instance is met as if it were built
+        /// [`AccelerationStructureGeometryFlags::OPAQUE`].
+        const FORCE_OPAQUE = 1 << 2;
+        /// Every geometry of the instance is met as if it were built without
+        /// [`AccelerationStructureGeometryFlags::OPAQUE`].
+        const FORCE_NO_OPAQUE = 1 << 3;
+    }
+);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// What a copy between acceleration structures should do
 pub enum AccelerationStructureCopy {

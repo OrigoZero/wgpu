@@ -308,6 +308,7 @@ pub(crate) fn build_acceleration_structures(
                             mask: instance.mask,
                             blas_address: instance.blas.handle,
                             pipeline_intersection_data_offset: instance.intersection_index,
+                            flags: instance.flags,
                         },
                         &mut instance_bytes,
                     );
