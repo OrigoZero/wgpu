@@ -884,6 +884,7 @@ fn map_adapter_info(adapter_info: &webgpu_sys::GpuAdapterInfo) -> wgt::AdapterIn
         subgroup_min_size: adapter_info.subgroup_min_size(),
         subgroup_max_size: adapter_info.subgroup_max_size(),
         transient_saves_memory: None,
+        mesh_shader_hints: None,
         limit_bucket: None,
     }
 }

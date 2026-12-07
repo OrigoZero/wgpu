@@ -110,7 +110,7 @@ pub use wgt::{
     GlBackendOptions, GlDebugFns, GlFenceBehavior, Gles3MinorVersion, HalCounters,
     ImageSubresourceRange, IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounters,
     Limits, LoadOpDontCare, MapMode, MemoryBudgetReport, MemoryBudgetThresholds, MemoryBudgetUnavailable,
-    MemoryHeapBudget, MemoryHints, MipmapFilterMode,
+    MemoryHeapBudget, MemoryHints, MeshShaderHints, MipmapFilterMode,
     MultisampleState, NoopBackendOptions, Origin2d, Origin3d, PassthroughShaderEntryPoint,
     PipelineStatisticsTypes, PollError, PollStatus, PolygonMode, PowerPreference,
     PredefinedColorSpace, PresentMode, PresentationTimestamp, PrimitiveState, PrimitiveTopology,

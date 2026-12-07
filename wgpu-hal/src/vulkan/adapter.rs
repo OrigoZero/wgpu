@@ -2521,6 +2521,23 @@ impl super::Instance {
                 .map(|subgroup_size| subgroup_size.max_subgroup_size)
                 .unwrap_or(wgt::MAXIMUM_SUBGROUP_MAX_SIZE),
             transient_saves_memory: Some(supports_lazily_allocated),
+            mesh_shader_hints: phd_capabilities.mesh_shader.map(|m| wgt::MeshShaderHints {
+                preferred_task_workgroup_invocations: m.max_preferred_task_work_group_invocations,
+                preferred_mesh_workgroup_invocations: m.max_preferred_mesh_work_group_invocations,
+                prefers_local_invocation_vertex_output: m.prefers_local_invocation_vertex_output
+                    != 0,
+                prefers_local_invocation_primitive_output: m
+                    .prefers_local_invocation_primitive_output
+                    != 0,
+                prefers_compact_vertex_output: m.prefers_compact_vertex_output != 0,
+                prefers_compact_primitive_output: m.prefers_compact_primitive_output != 0,
+                max_mesh_output_memory_size: m.max_mesh_output_memory_size,
+                max_task_shared_memory_size: m.max_task_shared_memory_size,
+                max_mesh_shared_memory_size: m.max_mesh_shared_memory_size,
+                max_mesh_payload_and_output_memory_size: m.max_mesh_payload_and_output_memory_size,
+                mesh_output_per_vertex_granularity: m.mesh_output_per_vertex_granularity,
+                mesh_output_per_primitive_granularity: m.mesh_output_per_primitive_granularity,
+            }),
             ..wgt::AdapterInfo::new(device_type, wgt::Backend::Vulkan)
         };
         let mut workarounds = super::Workarounds::empty();
