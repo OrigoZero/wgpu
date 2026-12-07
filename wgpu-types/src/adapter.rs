@@ -215,6 +215,12 @@ pub struct AdapterInfo {
     /// This is None on web, which means it is unknown from the adapter.
     pub transient_saves_memory: Option<bool>,
 
+    /// The driver's performance hints for mesh shading, where the adapter
+    /// supports [`Features::EXPERIMENTAL_MESH_SHADER`] and its backend states
+    /// them (Vulkan's `VkPhysicalDeviceMeshShaderPropertiesEXT`). `None` on an
+    /// adapter without mesh shaders and on a backend that states no hints.
+    pub mesh_shader_hints: Option<MeshShaderHints>,
+
     /// If limit bucketing was requested, contains the name of the applied
     /// bucket and the original capabilities of the adapter.
     pub limit_bucket: Option<AdapterLimitBucketInfo>,
@@ -237,9 +243,64 @@ impl AdapterInfo {
             subgroup_min_size: crate::MINIMUM_SUBGROUP_MIN_SIZE,
             subgroup_max_size: crate::MAXIMUM_SUBGROUP_MAX_SIZE,
             transient_saves_memory: None,
+            mesh_shader_hints: None,
             limit_bucket: None,
         }
     }
+}
+
+/// How a driver prefers its task and mesh shaders shaped: the workgroup sizes
+/// it runs best, whether it wants each output written by the invocation of the
+/// same index, whether it wants the outputs compacted, and the memory a
+/// workgroup's outputs and shared data may take.
+///
+/// These are hints, not limits: a shader shaped otherwise is valid and runs,
+/// and drivers differ widely here (a preferred mesh workgroup of 16 invocations
+/// on Intel, 32 on NVIDIA, 128 or 256 on AMD), so a renderer that writes one
+/// shader shape per hint gets each vendor's fast path. The limits a mesh
+/// shader must stay within are on [`crate::Limits`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MeshShaderHints {
+    /// The largest task shader workgroup, in invocations, the driver runs at
+    /// full speed (`maxPreferredTaskWorkGroupInvocations`).
+    pub preferred_task_workgroup_invocations: u32,
+    /// The largest mesh shader workgroup, in invocations, the driver runs at
+    /// full speed (`maxPreferredMeshWorkGroupInvocations`).
+    pub preferred_mesh_workgroup_invocations: u32,
+    /// The driver runs fastest when each vertex is written by the invocation
+    /// whose local invocation index is the vertex's index
+    /// (`prefersLocalInvocationVertexOutput`).
+    pub prefers_local_invocation_vertex_output: bool,
+    /// The driver runs fastest when each primitive is written by the
+    /// invocation whose local invocation index is the primitive's index
+    /// (`prefersLocalInvocationPrimitiveOutput`).
+    pub prefers_local_invocation_primitive_output: bool,
+    /// The driver runs fastest when the vertices a workgroup outputs are
+    /// compacted, with no unused vertex among them (`prefersCompactVertexOutput`).
+    pub prefers_compact_vertex_output: bool,
+    /// The driver runs fastest when the primitives a workgroup outputs are
+    /// compacted, a culled primitive left out rather than flagged
+    /// (`prefersCompactPrimitiveOutput`).
+    pub prefers_compact_primitive_output: bool,
+    /// The bytes a mesh workgroup's vertex and primitive outputs may take
+    /// together (`maxMeshOutputMemorySize`).
+    pub max_mesh_output_memory_size: u32,
+    /// The bytes of workgroup memory a task shader may declare
+    /// (`maxTaskSharedMemorySize`).
+    pub max_task_shared_memory_size: u32,
+    /// The bytes of workgroup memory a mesh shader may declare
+    /// (`maxMeshSharedMemorySize`).
+    pub max_mesh_shared_memory_size: u32,
+    /// The bytes a mesh workgroup's task payload and outputs may take together
+    /// (`maxMeshPayloadAndOutputMemorySize`).
+    pub max_mesh_payload_and_output_memory_size: u32,
+    /// The vertex count a mesh workgroup's output memory is allocated in
+    /// steps of (`meshOutputPerVertexGranularity`).
+    pub mesh_output_per_vertex_granularity: u32,
+    /// The primitive count a mesh workgroup's output memory is allocated in
+    /// steps of (`meshOutputPerPrimitiveGranularity`).
+    pub mesh_output_per_primitive_granularity: u32,
 }
 
 /// Error when [`Instance::request_adapter()`] fails.

@@ -171,6 +171,11 @@ impl Bucket {
             .intersection(EXEMPT_FEATURES)
             .union(self.features);
         let raw_features = mem::replace(&mut adapter.features, exposed_features);
+        // The driver's mesh shading hints describe a feature the bucket may
+        // not expose, and they name the driver as closely as the limits do.
+        if !adapter.features.contains(Features::EXPERIMENTAL_MESH_SHADER) {
+            adapter.info.mesh_shader_hints = None;
+        }
 
         let (bucket_subgroup_min_size, bucket_subgroup_max_size) =
             if self.features.contains(Features::SUBGROUP) {

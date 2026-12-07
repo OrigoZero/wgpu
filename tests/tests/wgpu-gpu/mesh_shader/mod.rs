@@ -19,6 +19,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_MULTI_DRAW_INDIRECT_COUNT,
         MESH_PIPELINE_BASIC_MESH_NO_DRAW,
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
+        MESH_SHADER_HINTS,
     ]);
 }
 
@@ -553,4 +554,41 @@ pub static MESH_MULTI_DRAW_INDIRECT_COUNT: GpuTestConfiguration =
                 divergent: false,
             },
         );
+    });
+
+/// An adapter with mesh shaders on a backend that states the driver's hints
+/// reports them, each inside the limits it grants: the preferred workgroups
+/// are at least one invocation and at most the largest workgroup, and the
+/// output memory holds at least the smallest meshlet every driver must take.
+#[apply(gpu_test!)]
+pub static MESH_SHADER_HINTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()),
+    )
+    .run_sync(|ctx| {
+        if ctx.adapter_info.backend != wgpu::Backend::Vulkan {
+            assert_eq!(ctx.adapter_info.mesh_shader_hints, None);
+            return;
+        }
+        let hints = ctx
+            .adapter_info
+            .mesh_shader_hints
+            .expect("a Vulkan adapter with mesh shaders states the driver's hints");
+        let limits = ctx.adapter.limits();
+        assert!(
+            (1..=limits.max_task_invocations_per_workgroup)
+                .contains(&hints.preferred_task_workgroup_invocations),
+            "{hints:?} against {limits:?}"
+        );
+        assert!(
+            (1..=limits.max_mesh_invocations_per_workgroup)
+                .contains(&hints.preferred_mesh_workgroup_invocations),
+            "{hints:?} against {limits:?}"
+        );
+        // VK_EXT_mesh_shader's required minimum of maxMeshOutputMemorySize.
+        assert!(hints.max_mesh_output_memory_size >= 32 * 1024, "{hints:?}");
+        assert!(hints.mesh_output_per_vertex_granularity >= 1, "{hints:?}");
+        assert!(hints.mesh_output_per_primitive_granularity >= 1, "{hints:?}");
     });
