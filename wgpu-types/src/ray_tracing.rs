@@ -228,6 +228,29 @@ pub enum AccelerationStructureType {
     Instances,
 }
 
+/// The device memory an acceleration structure takes, and the scratch memory
+/// its builds take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AccelerationStructureSizes {
+    /// Bytes the structure itself takes on the device.
+    pub size: u64,
+    /// Bytes of scratch memory a build from its geometry or instances takes.
+    pub build_scratch_size: u64,
+    /// Bytes of scratch memory an update over moved geometry takes.
+    pub update_scratch_size: u64,
+}
+
+/// The scratch memory a device holds for its acceleration structure builds:
+/// the buffers builds in flight hold and the free buffers it keeps for the
+/// next builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AccelerationStructureScratchReport {
+    /// Bytes of scratch buffers the device holds now.
+    pub held_bytes: u64,
+    /// The most bytes of scratch buffers the device has held at once.
+    pub peak_bytes: u64,
+}
+
 /// Alignment requirement for transform buffers used in acceleration structure builds
 pub const TRANSFORM_BUFFER_ALIGNMENT: crate::BufferAddress = 16;
 

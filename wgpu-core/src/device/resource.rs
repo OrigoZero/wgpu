@@ -5830,6 +5830,18 @@ impl Device {
     pub fn memory_budget(&self) -> Result<wgt::MemoryBudgetReport, wgt::MemoryBudgetUnavailable> {
         self.raw().memory_budget()
     }
+
+    /// The scratch memory the device holds for acceleration structure builds.
+    pub fn acceleration_structure_scratch(&self) -> wgt::AccelerationStructureScratchReport {
+        self.scratch_pool.lock().report()
+    }
+
+    /// Destroy the free scratch buffers the device keeps for acceleration
+    /// structure builds. The buffers builds in flight hold go back to the pool
+    /// when their builds are done.
+    pub fn release_free_acceleration_structure_scratch(&self) {
+        self.scratch_pool.lock().dispose(self.raw());
+    }
 }
 
 crate::impl_resource_type!(Device);

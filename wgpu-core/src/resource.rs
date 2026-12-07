@@ -3754,6 +3754,16 @@ impl RawResourceAccess for Blas {
 }
 
 impl Blas {
+    /// The device memory the structure takes, and the scratch memory a build
+    /// and an update of it take.
+    pub fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        wgt::AccelerationStructureSizes {
+            size: self.size_info.acceleration_structure_size,
+            build_scratch_size: self.size_info.build_scratch_size,
+            update_scratch_size: self.size_info.update_scratch_size,
+        }
+    }
+
     /// Make the next build of the BLAS build it from its geometry, whatever
     /// its update mode.
     pub fn request_rebuild(&self) {
@@ -4003,6 +4013,16 @@ impl Drop for Tlas {
 }
 
 impl Tlas {
+    /// The device memory the structure takes, and the scratch memory a build
+    /// and an update of it take.
+    pub fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        wgt::AccelerationStructureSizes {
+            size: self.size_info.acceleration_structure_size,
+            build_scratch_size: self.size_info.build_scratch_size,
+            update_scratch_size: self.size_info.update_scratch_size,
+        }
+    }
+
     /// Make the next build of the TLAS build it from its instances, whatever
     /// its update mode.
     pub fn request_rebuild(&self) {

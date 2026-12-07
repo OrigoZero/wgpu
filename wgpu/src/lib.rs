@@ -97,7 +97,7 @@ pub use api::*;
 pub use wgt::{
     AdapterInfo, AddressMode, AllocatorReport, AstcBlock, AstcChannel, Backend, BackendOptions,
     Backends, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation,
-    BlendState, BufferAddress, BufferBindingType, BufferSize, BufferTextureCopyInfo,
+    AccelerationStructureScratchReport, AccelerationStructureSizes, BlendState, BufferAddress, BufferBindingType, BufferSize, BufferTextureCopyInfo,
     BufferTransition, BufferUsages, BufferUses, Color, ColorTargetState, ColorWrites,
     CommandBufferDescriptor, CompareFunction, ComponentSwizzle, CompositeAlphaMode,
     CooperativeMatrixProperties, CooperativeScalarType, CopyExternalImageDestInfo, CoreCounters,

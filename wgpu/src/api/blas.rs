@@ -296,6 +296,12 @@ impl Blas {
         self.inner.request_rebuild();
     }
 
+    /// The device memory this BLAS takes, and the scratch memory a build and
+    /// an update of it take, as the device sized them when it was created.
+    pub fn sizes(&self) -> crate::AccelerationStructureSizes {
+        self.inner.sizes()
+    }
+
     /// Returns custom implementation of Blas (if custom backend and is internally T)
     #[cfg(custom)]
     pub fn as_custom<T: crate::custom::BlasInterface>(&self) -> Option<&T> {
