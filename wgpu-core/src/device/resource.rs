@@ -468,7 +468,9 @@ impl Drop for Device {
             timestamp_normalizer.dispose(self.raw.as_ref());
         }
         self.staging_pool.dispose(self.raw.as_ref());
-        self.scratch_pool.lock().dispose(self.raw.as_ref());
+        self.scratch_pool
+            .lock()
+            .dispose(crate::scratch::destroy_on(self.raw.as_ref()));
         unsafe {
             self.raw.destroy_buffer(zero_buffer);
             self.raw.destroy_bind_group_layout(empty_bgl);
@@ -1190,6 +1192,13 @@ impl Device {
         } else {
             drop(snatch_guard);
         };
+
+        // The build scratch that stayed free for long enough goes back to the device.
+        self.scratch_pool.lock().trim(
+            self.last_successful_submission_index
+                .load(Ordering::Acquire),
+            crate::scratch::destroy_on(self.raw()),
+        );
 
         // Based on the queue empty status, and the current finished submission index, determine
         // the result of the poll.
@@ -5840,7 +5849,9 @@ impl Device {
     /// structure builds. The buffers builds in flight hold go back to the pool
     /// when their builds are done.
     pub fn release_free_acceleration_structure_scratch(&self) {
-        self.scratch_pool.lock().dispose(self.raw());
+        self.scratch_pool
+            .lock()
+            .dispose(crate::scratch::destroy_on(self.raw()));
     }
 }
 
