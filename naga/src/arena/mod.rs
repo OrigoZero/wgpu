@@ -69,6 +69,12 @@ impl<T: fmt::Debug> fmt::Debug for Arena<T> {
 }
 
 impl<T> Arena<T> {
+    /// The bytes the arena's storage holds at its capacity: its values and
+    /// their spans, without what the values themselves own.
+    pub fn allocated_bytes(&self) -> usize {
+        self.data.capacity() * size_of::<T>() + self.span_info.capacity() * size_of::<Span>()
+    }
+
     /// Create a new arena with no initial capacity allocated.
     pub const fn new() -> Self {
         Arena {

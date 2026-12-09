@@ -37,6 +37,16 @@ pub struct UniqueArena<T> {
 }
 
 impl<T> UniqueArena<T> {
+    /// The bytes the arena's storage holds at its capacity: its values with
+    /// their hashes, the index table over them and their spans, without what
+    /// the values themselves own.
+    pub fn allocated_bytes(&self) -> usize {
+        let capacity = self.set.capacity();
+        capacity * (size_of::<T>() + size_of::<u64>())
+            + capacity * (size_of::<usize>() + 1)
+            + self.span_info.capacity() * size_of::<Span>()
+    }
+
     /// Create a new arena with no initial capacity allocated.
     pub fn new() -> Self {
         UniqueArena {

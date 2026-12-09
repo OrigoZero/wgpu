@@ -1465,7 +1465,10 @@ impl crate::Device for super::Device {
 
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
-                source: ShaderModuleSource::Naga(naga),
+                source: {
+                    self.counters.shader_module_ir_memory.add(naga.held_bytes());
+                    ShaderModuleSource::Naga(naga)
+                },
                 runtime_checks: desc.runtime_checks,
             }),
             crate::ShaderInput::MetalLib {
@@ -1514,7 +1517,10 @@ impl crate::Device for super::Device {
         }
     }
 
-    unsafe fn destroy_shader_module(&self, _module: super::ShaderModule) {
+    unsafe fn destroy_shader_module(&self, module: super::ShaderModule) {
+        if let super::ShaderModuleSource::Naga(naga) = &module.source {
+            self.counters.shader_module_ir_memory.sub(naga.held_bytes());
+        }
         self.counters.shader_modules.sub(1);
     }
 

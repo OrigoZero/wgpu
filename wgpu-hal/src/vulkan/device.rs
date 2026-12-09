@@ -2156,6 +2156,9 @@ impl crate::Device for super::Device {
                     .contains(super::Workarounds::SEPARATE_ENTRY_POINTS)
                     || !naga_shader.module.overrides.is_empty() =>
             {
+                self.counters
+                    .shader_module_ir_memory
+                    .add(naga_shader.held_bytes());
                 super::ShaderModule::Intermediate {
                     naga_shader,
                     runtime_checks: desc.runtime_checks,
@@ -2209,7 +2212,11 @@ impl crate::Device for super::Device {
             super::ShaderModule::Raw(raw) => {
                 unsafe { self.shared.raw.destroy_shader_module(raw, None) };
             }
-            super::ShaderModule::Intermediate { .. } => {}
+            super::ShaderModule::Intermediate { naga_shader, .. } => {
+                self.counters
+                    .shader_module_ir_memory
+                    .sub(naga_shader.held_bytes());
+            }
         }
 
         self.counters.shader_modules.sub(1);

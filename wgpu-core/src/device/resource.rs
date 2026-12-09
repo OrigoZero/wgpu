@@ -2773,13 +2773,17 @@ impl Device {
         // Defer creating the `wgpu_hal` shader module until pipeline creation,
         // when we can apply the pipeline's override values and validate the
         // result.
+        let shader = hal::NagaShader {
+            module,
+            info,
+            debug_source,
+        };
+        self.counters
+            .shader_module_ir_memory
+            .add(shader.held_bytes());
         let module = pipeline::ShaderModule {
             state: ResourceState::Valid(pipeline::ShaderModuleState::NagaModule {
-                shader: hal::NagaShader {
-                    module,
-                    info,
-                    debug_source,
-                },
+                shader,
                 runtime_checks: desc.runtime_checks,
             }),
             device: self.clone(),

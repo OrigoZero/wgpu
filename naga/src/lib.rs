@@ -116,6 +116,7 @@ pub mod compact;
 pub mod diagnostic_filter;
 pub mod error;
 pub mod front;
+mod held_bytes;
 pub mod ir;
 pub mod keywords;
 mod non_max_u32;
