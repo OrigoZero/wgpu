@@ -15,6 +15,13 @@ pub struct Block {
 }
 
 impl Block {
+    /// The bytes the block's storage holds at its capacity: its statements
+    /// and their spans, without what the statements themselves own.
+    pub fn allocated_bytes(&self) -> usize {
+        self.body.capacity() * size_of::<Statement>()
+            + self.span_info.capacity() * size_of::<Span>()
+    }
+
     pub const fn new() -> Self {
         Self {
             body: Vec::new(),

@@ -1859,7 +1859,10 @@ impl crate::Device for super::Device {
 
         Ok(super::ShaderModule {
             source: match shader {
-                crate::ShaderInput::Naga(naga) => super::ShaderModuleSource::Naga(naga),
+                crate::ShaderInput::Naga(naga) => {
+                    self.counters.shader_module_ir_memory.add(naga.held_bytes());
+                    super::ShaderModuleSource::Naga(naga)
+                }
                 // The backend doesn't yet expose this feature so it should be fine
                 crate::ShaderInput::Glsl { shader, .. } => super::ShaderModuleSource::Passthrough {
                     source: shader.to_owned(),
@@ -1877,7 +1880,10 @@ impl crate::Device for super::Device {
         })
     }
 
-    unsafe fn destroy_shader_module(&self, _module: super::ShaderModule) {
+    unsafe fn destroy_shader_module(&self, module: super::ShaderModule) {
+        if let super::ShaderModuleSource::Naga(naga) = &module.source {
+            self.counters.shader_module_ir_memory.sub(naga.held_bytes());
+        }
         self.counters.shader_modules.sub(1);
     }
 

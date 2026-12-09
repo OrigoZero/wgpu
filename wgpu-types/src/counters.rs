@@ -128,6 +128,9 @@ pub struct HalCounters {
     /// until one of its attachment views is destroyed.
     pub framebuffers: InternalCounter,
     pub shader_modules: InternalCounter,
+    /// Bytes of the shader IR and its validation the device keeps for the
+    /// shader modules it translates when a pipeline is made from them.
+    pub shader_module_ir_memory: InternalCounter,
     pub query_sets: InternalCounter,
     pub fences: InternalCounter,
 
@@ -165,6 +168,10 @@ pub struct CoreCounters {
     /// Number of `Queue::write_texture` calls the queue staged. It counts
     /// calls and only ever grows.
     pub texture_writes: InternalCounter,
+    /// Bytes of the shader IR and its validation the device keeps for each
+    /// shader module made from IR, from which it makes a backend module for
+    /// every pipeline stage that uses it, until the module is dropped.
+    pub shader_module_ir_memory: InternalCounter,
 }
 
 /// All internal counters, exposed for debugging purposes.

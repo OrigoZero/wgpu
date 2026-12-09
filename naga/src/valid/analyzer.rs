@@ -1647,3 +1647,30 @@ fn uniform_control_flow() {
     );
     assert_eq!(info[non_uniform_global], GlobalUse::READ | GlobalUse::WRITE);
 }
+
+impl FunctionInfo {
+    /// The bytes the function's analysis holds: its expression records,
+    /// global uses and sampling sets.
+    fn held_bytes(&self) -> usize {
+        self.expressions.len() * size_of::<ExpressionInfo>()
+            + self.global_uses.len() * size_of::<GlobalUse>()
+            + self.sampling_set.capacity() * (size_of::<SamplingKey>() + 1)
+            + self.sampling.capacity() * (size_of::<Sampling>() + 1)
+    }
+}
+
+impl ModuleInfo {
+    /// The bytes the validation holds: each function's and entry point's
+    /// analysis, the type flags and the constant expressions' types.
+    pub fn held_bytes(&self) -> usize {
+        self.type_flags.capacity() * size_of::<super::TypeFlags>()
+            + (self.functions.capacity() + self.entry_points.capacity()) * size_of::<FunctionInfo>()
+            + self
+                .functions
+                .iter()
+                .chain(self.entry_points.iter())
+                .map(FunctionInfo::held_bytes)
+                .sum::<usize>()
+            + self.const_expression_types.len() * size_of::<TypeResolution>()
+    }
+}

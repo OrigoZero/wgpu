@@ -1962,7 +1962,10 @@ impl crate::Device for super::Device {
             .and_then(|label| alloc::ffi::CString::new(label).ok());
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
-                source: super::ShaderModuleSource::Naga(naga),
+                source: {
+                    self.counters.shader_module_ir_memory.add(naga.held_bytes());
+                    super::ShaderModuleSource::Naga(naga)
+                },
                 raw_name,
                 runtime_checks: desc.runtime_checks,
             }),
@@ -1988,7 +1991,10 @@ impl crate::Device for super::Device {
             }
         }
     }
-    unsafe fn destroy_shader_module(&self, _module: super::ShaderModule) {
+    unsafe fn destroy_shader_module(&self, module: super::ShaderModule) {
+        if let super::ShaderModuleSource::Naga(naga) = &module.source {
+            self.counters.shader_module_ir_memory.sub(naga.held_bytes());
+        }
         self.counters.shader_modules.sub(1);
         // just drop
     }

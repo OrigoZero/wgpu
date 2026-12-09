@@ -116,7 +116,12 @@ impl Drop for ShaderModule {
             return;
         };
         match state {
-            ShaderModuleState::NagaModule { .. } => {}
+            ShaderModuleState::NagaModule { shader, .. } => {
+                self.device
+                    .counters
+                    .shader_module_ir_memory
+                    .sub(shader.held_bytes());
+            }
             ShaderModuleState::Passthrough { raw, .. } => unsafe {
                 self.device.raw().destroy_shader_module(raw);
             },

@@ -2768,6 +2768,20 @@ pub struct NagaShader {
     pub debug_source: Option<DebugSource>,
 }
 
+impl NagaShader {
+    /// The bytes the shader's IR and its validation hold, counted in
+    /// [`wgt::CoreCounters::shader_module_ir_memory`] while the device keeps
+    /// it and in [`wgt::HalCounters::shader_module_ir_memory`] while a backend
+    /// keeps a copy.
+    pub fn held_bytes(&self) -> isize {
+        let module = match &self.module {
+            Cow::Owned(module) => module.held_bytes(),
+            Cow::Borrowed(_) => 0,
+        };
+        (module + self.info.held_bytes()) as isize
+    }
+}
+
 // Custom implementation avoids the need to generate Debug impl code
 // for the whole Naga module and info.
 impl fmt::Debug for NagaShader {
