@@ -1,9 +1,10 @@
 use core::{cell::UnsafeCell, fmt, mem::ManuallyDrop};
 
 use crate::lock::{rank, RankData, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use wgpu_sync::atomic::{AtomicU64, Ordering};
 
 /// A guard that provides read access to snatchable data.
-pub struct SnatchGuard<'a>(RwLockReadGuard<'a, ()>);
+pub struct SnatchGuard<'a>(RwLockReadGuard<'a, ()>, &'a AtomicU64);
 /// A guard that allows snatching the snatchable data.
 pub struct ExclusiveSnatchGuard<'a>(#[expect(dead_code)] RwLockWriteGuard<'a, ()>);
 
@@ -134,6 +135,10 @@ mod trace {
 /// A Device-global lock for all snatchable data.
 pub struct SnatchLock {
     lock: RwLock<()>,
+    /// How many times write access was granted. Every snatch happens under
+    /// write access, so while a read guard is held this count is fixed, and
+    /// two reads of it that agree mean nothing was snatched between them.
+    writes: AtomicU64,
 }
 
 impl SnatchLock {
@@ -144,6 +149,7 @@ impl SnatchLock {
     pub unsafe fn new(rank: rank::LockRank) -> Self {
         SnatchLock {
             lock: RwLock::new(rank, ()),
+            writes: AtomicU64::new(0),
         }
     }
 
@@ -151,7 +157,7 @@ impl SnatchLock {
     #[track_caller]
     pub fn read(&self) -> SnatchGuard<'_> {
         LockTrace::enter("read");
-        SnatchGuard(self.lock.read())
+        SnatchGuard(self.lock.read(), &self.writes)
     }
 
     /// Request write access to snatchable resources.
@@ -162,7 +168,9 @@ impl SnatchLock {
     #[track_caller]
     pub fn write(&self) -> ExclusiveSnatchGuard<'_> {
         LockTrace::enter("write");
-        ExclusiveSnatchGuard(self.lock.write())
+        let guard = self.lock.write();
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        ExclusiveSnatchGuard(guard)
     }
 
     #[track_caller]
@@ -176,6 +184,12 @@ impl SnatchLock {
 }
 
 impl SnatchGuard<'_> {
+    /// How many times write access to the lock had been granted when this
+    /// guard was taken. It holds for as long as the guard does.
+    pub fn snatch_epoch(&self) -> u64 {
+        self.1.load(Ordering::Relaxed)
+    }
+
     /// Forget the guard, leaving the lock in a locked state with no guard.
     ///
     /// This is equivalent to `std::mem::forget`, but preserves the information about the lock

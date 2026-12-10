@@ -20,6 +20,7 @@
 
 use super::{range::RangedStates, PendingTransition, PendingTransitionList};
 use crate::{
+    binding_model::BindGroup,
     resource::{RawResourceAccess, Texture, TextureInner, TextureView, Trackable},
     snatch::SnatchGuard,
     track::{
@@ -30,6 +31,7 @@ use crate::{
 use hal::TextureBarrier;
 
 use arrayvec::ArrayVec;
+use bit_vec::BitVec;
 use naga::FastHashMap;
 
 use wgt::{strict_assert, strict_assert_eq, TextureSelector, TextureUses};
@@ -38,7 +40,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::{Drain, Vec},
 };
-use core::iter;
+use core::{iter, mem};
 
 /// Returns true if the transition from `old` to `new` does not require a barrier,
 /// ignoring which read-only aspect was sampled (`DEPTH_SAMPLED`/`STENCIL_SAMPLED`).
@@ -168,14 +170,26 @@ impl ComplexTextureState {
     }
 }
 
+/// The fewest views a bind group holds for a usage scope to keep it as one
+/// entry ([`TextureUsageScope::merge_bind_group_deferred`]) rather than merge
+/// each view.
+const DEFERRED_GROUP_MIN_VIEWS: usize = 64;
+
 /// Stores a bind group's texture views + their usages (within the bind group).
 #[derive(Debug)]
 pub(crate) struct TextureViewBindGroupState {
     views: Vec<(Arc<TextureView>, TextureUses)>,
+    /// The one usage every view takes, when that usage is read-only and the
+    /// group holds at least [`DEFERRED_GROUP_MIN_VIEWS`] views. Set by
+    /// [`Self::optimize`].
+    deferrable_use: Option<TextureUses>,
 }
 impl TextureViewBindGroupState {
     pub fn new() -> Self {
-        Self { views: Vec::new() }
+        Self {
+            views: Vec::new(),
+            deferrable_use: None,
+        }
     }
 
     /// Optimize the texture bind group state by sorting it by ID.
@@ -185,6 +199,42 @@ impl TextureViewBindGroupState {
     pub(crate) fn optimize(&mut self) {
         self.views
             .sort_unstable_by_key(|(view, _)| view.parent.tracker_index());
+        self.deferrable_use = match self.views.first() {
+            Some(&(_, first))
+                if self.views.len() >= DEFERRED_GROUP_MIN_VIEWS
+                    && !first.any_exclusive()
+                    && !first.is_invalid()
+                    && self.views.iter().all(|&(_, usage)| usage == first) =>
+            {
+                Some(first)
+            }
+            _ => None,
+        };
+    }
+
+    /// The usage every view of the group takes, if a usage scope may keep
+    /// the group as one entry.
+    pub(crate) fn deferrable_use(&self) -> Option<TextureUses> {
+        self.deferrable_use
+    }
+
+    /// The views of the texture whose tracker index is `index`. The views
+    /// must be sorted ([`Self::optimize`]).
+    fn views_of(&self, index: usize) -> &[(Arc<TextureView>, TextureUses)] {
+        let start = self
+            .views
+            .partition_point(|(view, _)| view.parent.tracker_index().as_usize() < index);
+        let len = self.views[start..]
+            .iter()
+            .take_while(|(view, _)| view.parent.tracker_index().as_usize() == index)
+            .count();
+        &self.views[start..start + len]
+    }
+
+    /// Whether the group holds a view of the texture whose tracker index is
+    /// `index`. The views must be sorted ([`Self::optimize`]).
+    fn holds(&self, index: usize) -> bool {
+        !self.views_of(index).is_empty()
     }
 
     /// Adds the given resource with the given state.
@@ -292,6 +342,13 @@ pub(crate) struct TextureUsageScope {
     set: TextureStateSet,
     metadata: ResourceMetadata<Arc<Texture>>,
     ordered_uses_mask: TextureUses,
+    /// Bind groups the scope keeps as one entry each instead of holding
+    /// their views in `set`. Every view of such a group takes the group's
+    /// one read-only usage, and they all take the same usage. A texture of
+    /// one of them that the scope also holds in `set` holds there the
+    /// group's views of it as well, so `set` states every usage the scope
+    /// has of the textures it holds.
+    deferred: Vec<Arc<BindGroup>>,
 }
 
 impl Default for TextureUsageScope {
@@ -300,6 +357,7 @@ impl Default for TextureUsageScope {
             set: TextureStateSet::new(),
             metadata: ResourceMetadata::new(),
             ordered_uses_mask: TextureUses::empty(),
+            deferred: Vec::new(),
         }
     }
 }
@@ -321,6 +379,13 @@ impl TextureUsageScope {
         }
         self.set.complex.clear();
         self.metadata.clear_owned();
+        self.deferred.clear();
+    }
+
+    /// Lets go of the bind groups the scope keeps as one entry each, once
+    /// a tracker has taken their views ([`TextureTracker::set_deferred_from_usage_scope`]).
+    pub fn clear_deferred(&mut self) {
+        self.deferred.clear();
     }
 
     /// Sets the size of all the vectors inside the tracker.
@@ -340,7 +405,96 @@ impl TextureUsageScope {
     ///
     /// This is a O(n) operation.
     pub(crate) fn is_empty(&self) -> bool {
-        self.metadata.is_empty()
+        self.metadata.is_empty() && self.deferred.is_empty()
+    }
+
+    /// Before the scope first holds the texture at `index` in `set`, adds
+    /// the views of it held by the groups it keeps as one entry, so the
+    /// usage about to be merged is merged with theirs.
+    ///
+    /// # Safety
+    ///
+    /// `index` must be in bounds.
+    unsafe fn expand_deferred(
+        &mut self,
+        index: usize,
+    ) -> Result<(), ResourceUsageCompatibilityError> {
+        if self.deferred.is_empty() || unsafe { self.metadata.contains_unchecked(index) } {
+            return Ok(());
+        }
+        for group in self.deferred.iter() {
+            for (view, usage) in group.used.views.views_of(index) {
+                unsafe {
+                    insert_or_merge(
+                        &view.parent.full_range,
+                        &mut self.set,
+                        &mut self.metadata,
+                        index,
+                        TextureStateProvider::Selector {
+                            selector: view.selector.clone(),
+                            state: *usage,
+                        },
+                        ResourceMetadataProvider::Direct {
+                            resource: &view.parent,
+                        },
+                    )?
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Merges a bind group's views into the scope, keeping the group as one
+    /// entry when its views allow it ([`TextureViewBindGroupState::deferrable_use`])
+    /// and every group the scope keeps so takes the same usage. Returns
+    /// whether the group was kept as one entry.
+    ///
+    /// A group kept so costs the scope nothing per view: a texture of it
+    /// that the scope comes to hold otherwise, before or after, is merged
+    /// with the group's views of it, so usage conflicts are found as they
+    /// are when every view is merged.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::set_size`] must be called with the maximum possible Texture ID
+    /// before this method is called.
+    pub unsafe fn merge_bind_group_deferred(
+        &mut self,
+        bind_group: &Arc<BindGroup>,
+    ) -> Result<bool, ResourceUsageCompatibilityError> {
+        let views = &bind_group.used.views;
+        let usage = views.deferrable_use();
+        let keepable = usage.is_some()
+            && self
+                .deferred
+                .iter()
+                .all(|group| group.used.views.deferrable_use() == usage);
+        if !keepable {
+            unsafe { self.merge_bind_group(views)? };
+            return Ok(false);
+        }
+        if self
+            .deferred
+            .iter()
+            .any(|group| Arc::ptr_eq(group, bind_group))
+        {
+            return Ok(true);
+        }
+
+        let held = self
+            .metadata
+            .owned_indices()
+            .filter(|&index| views.holds(index))
+            .collect::<Vec<_>>();
+        for index in held {
+            for (view, usage) in views.views_of(index) {
+                unsafe {
+                    self.merge_single_in_set(&view.parent, Some(view.selector.clone()), *usage)?
+                };
+            }
+        }
+        self.deferred.push(bind_group.clone());
+        Ok(true)
     }
 
     /// Merge the list of texture states in the given usage scope into this UsageScope.
@@ -362,6 +516,8 @@ impl TextureUsageScope {
         for index in scope.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
             scope.tracker_assert_in_bounds(index);
+
+            unsafe { self.expand_deferred(index)? };
 
             let texture_selector =
                 unsafe { &scope.metadata.get_resource_unchecked(index).full_range };
@@ -428,6 +584,26 @@ impl TextureUsageScope {
 
         self.tracker_assert_in_bounds(index);
 
+        unsafe { self.expand_deferred(index)? };
+        unsafe { self.merge_single_in_set(texture, selector, new_state) }
+    }
+
+    /// [`Self::merge_single`], leaving the groups the scope keeps as one
+    /// entry aside.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::merge_single`].
+    unsafe fn merge_single_in_set(
+        &mut self,
+        texture: &Arc<Texture>,
+        selector: Option<TextureSelector>,
+        new_state: TextureUses,
+    ) -> Result<(), ResourceUsageCompatibilityError> {
+        let index = texture.tracker_index().as_usize();
+
+        self.tracker_assert_in_bounds(index);
+
         let texture_selector = &texture.full_range;
         unsafe {
             insert_or_merge(
@@ -453,6 +629,17 @@ pub(crate) trait TextureTrackerSetSingle {
     ) -> Drain<'_, PendingTransition<TextureUses>>;
 }
 
+/// A bind group a usage scope kept as one entry, whose views a
+/// [`TextureTracker`] has taken: every view's subresources are in the group's
+/// usage, except on the textures listed in `changed`.
+struct TakenGroup {
+    group: Arc<BindGroup>,
+    usage: TextureUses,
+    /// Tracker indices of the group's textures whose state the tracker has
+    /// set since it took the group's views. May repeat an index.
+    changed: Vec<usize>,
+}
+
 /// Stores all texture state within a command buffer.
 pub(crate) struct TextureTracker {
     start_set: TextureStateSet,
@@ -463,6 +650,17 @@ pub(crate) struct TextureTracker {
     temp: Vec<PendingTransition<TextureUses>>,
 
     ordered_uses_mask: TextureUses,
+
+    /// The groups kept as one entry whose views this tracker has taken, so
+    /// taking a group again sets only the textures changed since.
+    taken: Vec<TakenGroup>,
+    /// The tracker indices of the textures the groups in `taken` hold.
+    taken_textures: BitVec<usize>,
+
+    /// How many times the tracker set the state of a texture (all of it, or
+    /// the subresources one view or copy names), with the sets of the
+    /// trackers it took states from ([`Self::set_from_tracker`]).
+    states_set: u64,
 }
 
 impl TextureTracker {
@@ -476,13 +674,157 @@ impl TextureTracker {
             temp: Vec::new(),
 
             ordered_uses_mask,
+
+            taken: Vec::new(),
+            taken_textures: BitVec::default(),
+
+            states_set: 0,
         }
+    }
+
+    /// How many times the tracker set the state of a texture since this was
+    /// last asked ([`Self::states_set`]).
+    pub fn take_states_set(&mut self) -> u64 {
+        mem::take(&mut self.states_set)
     }
 
     fn tracker_assert_in_bounds(&self, index: usize) {
         self.metadata.tracker_assert_in_bounds(index);
         self.start_set.tracker_assert_in_bounds(index);
         self.end_set.tracker_assert_in_bounds(index);
+    }
+
+    /// Notes that the state of the texture at `index` was set, for each
+    /// taken group holding it that the texture may no longer satisfy, except
+    /// the group at `except` in `taken`.
+    fn note_set(&mut self, index: usize, except: Option<usize>) {
+        self.states_set += 1;
+        if !self.taken_textures.get(index).unwrap_or(false) {
+            return;
+        }
+        // SAFETY: the tracker holds the texture whose state was just set, so
+        // `index` is in bounds.
+        let state = unsafe { *self.end_set.simple.get_unchecked(index) };
+        for (position, taken) in self.taken.iter_mut().enumerate() {
+            if Some(position) == except || state == taken.usage {
+                continue;
+            }
+            if taken.group.used.views.holds(index) {
+                taken.changed.push(index);
+            }
+        }
+    }
+
+    /// Sets each of `views` to `usage`, the views of the taken group at
+    /// `group` in `taken`. A view naming the subresources of the texture the
+    /// view before it named is set already.
+    fn set_views(
+        &mut self,
+        views: &[(Arc<TextureView>, TextureUses)],
+        usage: TextureUses,
+        group: usize,
+    ) {
+        let mut previous: Option<&TextureView> = None;
+        for (view, _) in views {
+            if previous.is_some_and(|p| {
+                Arc::ptr_eq(&p.parent, &view.parent) && p.selector == view.selector
+            }) {
+                continue;
+            }
+            previous = Some(view);
+            let index = view.parent.tracker_index().as_usize();
+            self.allow_index(index);
+            self.tracker_assert_in_bounds(index);
+            // SAFETY: `allow_index` made `index` valid for every set.
+            unsafe {
+                insert_or_barrier_update(
+                    &view.parent.full_range,
+                    Some(&mut self.start_set),
+                    &mut self.end_set,
+                    &mut self.metadata,
+                    index,
+                    TextureStateProvider::Selector {
+                        selector: view.selector.clone(),
+                        state: usage,
+                    },
+                    None,
+                    ResourceMetadataProvider::Direct {
+                        resource: &view.parent,
+                    },
+                    &mut self.temp,
+                    self.ordered_uses_mask,
+                )
+            };
+            self.note_set(index, Some(group));
+        }
+    }
+
+    /// Sets the textures of the bind groups `scope` keeps as one entry to
+    /// the groups' usage, leaving out the textures `scope` holds in its own
+    /// set, which [`Self::set_from_usage_scope`] or
+    /// [`Self::set_and_remove_from_usage_scope_sparse`] set afterwards.
+    ///
+    /// The first time the tracker takes a group it sets every view of it;
+    /// after that only the textures whose state it set since, so a group
+    /// taken again costs the textures that changed, not the group's size.
+    ///
+    /// If a transition is needed to get the textures into the needed state,
+    /// those transitions are stored within the tracker. A subsequent
+    /// call to [`Self::drain_transitions`] is needed to get those transitions.
+    pub fn set_deferred_from_usage_scope(&mut self, scope: &TextureUsageScope) {
+        for group in scope.deferred.iter() {
+            let views = &group.used.views;
+            let usage = views
+                .deferrable_use()
+                .expect("a group kept as one entry has one usage");
+            let held_by_scope = |index: usize| scope.metadata.contains(index);
+
+            if let Some(position) = self
+                .taken
+                .iter()
+                .position(|taken| Arc::ptr_eq(&taken.group, group))
+            {
+                let mut changed = mem::take(&mut self.taken[position].changed);
+                changed.sort_unstable();
+                changed.dedup();
+                for &index in changed.iter() {
+                    if !held_by_scope(index) {
+                        self.set_views(views.views_of(index), usage, position);
+                    }
+                }
+                changed.clear();
+                self.taken[position].changed = changed;
+                continue;
+            }
+
+            let position = self.taken.len();
+            self.taken.push(TakenGroup {
+                group: group.clone(),
+                usage,
+                changed: Vec::new(),
+            });
+            for (view, _) in views.views.iter() {
+                let index = view.parent.tracker_index().as_usize();
+                if index >= self.taken_textures.len() {
+                    self.taken_textures
+                        .grow(index + 1 - self.taken_textures.len(), false);
+                }
+                self.taken_textures.set(index, true);
+            }
+            let mut rest = views.views.as_slice();
+            while let Some((first, _)) = rest.first() {
+                let index = first.parent.tracker_index().as_usize();
+                let len = rest
+                    .iter()
+                    .take_while(|(view, _)| view.parent.tracker_index().as_usize() == index)
+                    .count();
+                let (texture_views, tail) = rest.split_at(len);
+                if !held_by_scope(index) {
+                    self.set_views(texture_views, usage, position);
+                }
+                rest = tail;
+            }
+        }
     }
 
     /// Sets the size of all the vectors inside the tracker.
@@ -510,6 +852,11 @@ impl TextureTracker {
         self.end_set.complex.clear();
         self.metadata.clear_owned();
         self.temp.clear();
+        if !self.taken.is_empty() {
+            self.taken.clear();
+            self.taken_textures.truncate(0);
+        }
+        self.states_set = 0;
     }
 
     /// Extend the vectors to let the given index be valid.
@@ -581,6 +928,7 @@ impl TextureTracker {
                 self.ordered_uses_mask,
             )
         }
+        self.note_set(index, None);
 
         self.temp.drain(..)
     }
@@ -598,6 +946,7 @@ impl TextureTracker {
         if incoming_size > self.start_set.size() {
             self.set_size(incoming_size);
         }
+        self.states_set += tracker.states_set;
 
         for index in tracker.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
@@ -623,6 +972,7 @@ impl TextureTracker {
                     self.ordered_uses_mask,
                 );
             }
+            self.note_set(index, None);
         }
     }
 
@@ -639,6 +989,8 @@ impl TextureTracker {
         if incoming_size > self.start_set.size() {
             self.set_size(incoming_size);
         }
+
+        self.set_deferred_from_usage_scope(scope);
 
         for index in scope.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
@@ -660,6 +1012,7 @@ impl TextureTracker {
                     self.ordered_uses_mask,
                 );
             }
+            self.note_set(index, None);
         }
     }
 
@@ -716,6 +1069,7 @@ impl TextureTracker {
                     self.ordered_uses_mask,
                 )
             };
+            self.note_set(index, None);
 
             unsafe { scope.metadata.remove(index) };
         }
@@ -890,6 +1244,7 @@ impl DeviceTextureTracker {
         scope: &'a TextureUsageScope,
         snatch_guard: &'b SnatchGuard<'b>,
     ) -> impl Iterator<Item = TextureBarrier<'a, dyn hal::DynTexture>> {
+        debug_assert!(scope.deferred.is_empty());
         for index in scope.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
 

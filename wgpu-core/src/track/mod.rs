@@ -588,6 +588,25 @@ impl<'a> UsageScope<'a> {
         Ok(())
     }
 
+    /// Merge the inner contents of a bind group into the usage scope, as
+    /// [`Self::merge_bind_group`] does, keeping the group's textures as one
+    /// entry where [`TextureUsageScope::merge_bind_group_deferred`] can.
+    /// Returns whether it did.
+    ///
+    /// # Safety
+    ///
+    /// The maximum ID given by each bind group resource must be less than the
+    /// length of the storage given at the call to `new`.
+    pub unsafe fn merge_bind_group_deferred(
+        &mut self,
+        bind_group: &Arc<binding_model::BindGroup>,
+    ) -> Result<bool, ResourceUsageCompatibilityError> {
+        unsafe {
+            self.buffers.merge_bind_group(&bind_group.used.buffers)?;
+            self.textures.merge_bind_group_deferred(bind_group)
+        }
+    }
+
     /// Merge the inner contents of a bind group into the usage scope.
     ///
     /// Only stateful things are merged in herell other resources are owned
@@ -730,10 +749,16 @@ impl Tracker {
     /// # Panics
     ///
     /// If a resource in the `bind_group` is not found in the usage scope.
+    ///
+    /// A group whose textures the scope kept as one entry
+    /// (`textures_deferred`) has its textures set by
+    /// [`TextureTracker::set_deferred_from_usage_scope`] instead, and only
+    /// its buffers are set here.
     pub fn set_and_remove_from_usage_scope_sparse(
         &mut self,
         scope: &mut UsageScope,
         bind_group: &BindGroupStates,
+        textures_deferred: bool,
     ) {
         self.buffers.set_and_remove_from_usage_scope_sparse(
             &mut scope.buffers,
@@ -742,7 +767,9 @@ impl Tracker {
                 .used_resources()
                 .map(|b| b.tracker_index()),
         );
-        self.textures
-            .set_and_remove_from_usage_scope_sparse(&mut scope.textures, &bind_group.views);
+        if !textures_deferred {
+            self.textures
+                .set_and_remove_from_usage_scope_sparse(&mut scope.textures, &bind_group.views);
+        }
     }
 }

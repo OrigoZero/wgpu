@@ -11,8 +11,8 @@ use crate::{
     init_tracker::*,
     resource::{ParentDevice, RawResourceAccess, Texture, Trackable},
     snatch::SnatchGuard,
-    track::{DeviceTracker, TextureTracker},
-    FastHashMap,
+    track::{DeviceTracker, TextureTracker, TrackerIndex},
+    FastHashMap, FastHashSet,
 };
 
 use super::{clear_texture, BakedCommands, ClearError};
@@ -51,6 +51,13 @@ pub(crate) struct CommandBufferTextureMemoryActions {
     /// action, i.e., we assume that most of the time there are no discarded surfaces.
     /// If this list has more than a few items, performance will suffer.
     discards: Vec<TextureSurfaceDiscard>,
+    /// The bind groups whose init actions this command buffer has
+    /// registered. A texture's initialization state changes while the
+    /// command buffer is encoded only by its discards, and a buffer's not at
+    /// all, so a group registered once needs its actions registered again
+    /// only for the textures `discards` holds
+    /// ([`Self::register_init_actions_on_discards`]).
+    registered_bind_groups: FastHashSet<TrackerIndex>,
 }
 
 impl CommandBufferTextureMemoryActions {
@@ -66,6 +73,50 @@ impl CommandBufferTextureMemoryActions {
 
     pub(crate) fn discard(&mut self, discard: TextureSurfaceDiscard) {
         self.discards.push(discard);
+    }
+
+    /// How many init actions the command buffer has registered.
+    pub(crate) fn init_actions_len(&self) -> usize {
+        self.init_actions.len()
+    }
+
+    /// Whether the bind group at `index` has its init actions registered for
+    /// the first time in this command buffer, which the caller then does.
+    pub(crate) fn first_registration_of(&mut self, index: TrackerIndex) -> bool {
+        self.registered_bind_groups.insert(index)
+    }
+
+    /// Registers again, of the init actions of a bind group whose actions
+    /// this command buffer registered already, those on a texture with a
+    /// surface `discards` holds: they are the only ones whose outcome can
+    /// have changed since. `actions` must be sorted by the tracker index of
+    /// their texture.
+    #[must_use]
+    pub(crate) fn register_init_actions_on_discards(
+        &mut self,
+        actions: &[TextureInitTrackerAction],
+    ) -> SurfacesInDiscardState {
+        let mut clears = SurfacesInDiscardState::new();
+        if self.discards.is_empty() {
+            return clears;
+        }
+        let mut textures = self
+            .discards
+            .iter()
+            .map(|discard| discard.texture.tracker_index())
+            .collect::<Vec<_>>();
+        textures.sort_unstable();
+        textures.dedup();
+        for index in textures {
+            let start = actions.partition_point(|action| action.texture.tracker_index() < index);
+            for action in actions[start..]
+                .iter()
+                .take_while(|action| action.texture.tracker_index() == index)
+            {
+                clears.extend(self.register_init_action(action, None));
+            }
+        }
+        clears
     }
 
     /// Registers a [`TextureInitTrackerAction`].
@@ -444,6 +495,9 @@ impl BakedCommands {
                         surface_discard.mip_level,
                         surface_discard.layer_or_depth_slice,
                     );
+                device
+                    .texture_discards
+                    .fetch_add(1, wgpu_sync::atomic::Ordering::Release);
             }
         }
 
