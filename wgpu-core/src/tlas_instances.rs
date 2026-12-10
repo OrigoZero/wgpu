@@ -100,6 +100,8 @@ pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     refs: FastHashMap<usize, (Arc<B>, u32)>,
     /// Moves whenever an instance comes, goes or places another structure.
     structure_version: u64,
+    /// [`Self::dependency_set`] as of the structure version it was taken at.
+    dependency_set: Option<(u64, Arc<[Arc<B>]>)>,
     submitted: Option<TlasShape>,
     encoded: Option<TlasShape>,
     encode_count: u64,
@@ -128,6 +130,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
             end: 0,
             refs: FastHashMap::default(),
             structure_version: 0,
+            dependency_set: None,
             submitted: None,
             encoded: None,
             encode_count: 0,
@@ -165,6 +168,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         };
         if !same_structure {
             self.structure_version = self.structure_version.wrapping_add(1);
+            self.dependency_set = None;
             if let Some(old) = &old {
                 let key = Arc::as_ptr(old) as usize;
                 if let Some(entry) = self.refs.get_mut(&key) {
@@ -205,9 +209,20 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         }
     }
 
-    /// The structures the instances place, each once.
-    pub(crate) fn dependencies(&self) -> impl Iterator<Item = &Arc<B>> {
-        self.refs.values().map(|(blas, _)| blas)
+    /// The structures the instances place, each once, as one shared list: the
+    /// same list, not a copy, for every build while no instance comes, goes or
+    /// places another structure, so a build of instances that only moved hands
+    /// it on without walking it, and a reader can tell an unchanged set by
+    /// [`Arc::ptr_eq`].
+    pub(crate) fn dependency_set(&mut self) -> Arc<[Arc<B>]> {
+        if let Some((version, set)) = &self.dependency_set {
+            if *version == self.structure_version {
+                return set.clone();
+            }
+        }
+        let set: Arc<[Arc<B>]> = self.refs.values().map(|(blas, _)| blas.clone()).collect();
+        self.dependency_set = Some((self.structure_version, set.clone()));
+        set
     }
 
     /// The highest intersection index an instance holds, or `None` for a TLAS
@@ -432,7 +447,26 @@ mod tests {
         assert!(build(&mut t, true).1, "a moved instance updates");
         t.set(2, inst(&b, &bytes(4)));
         assert!(!build(&mut t, false).1, "a structure that prefers builds builds");
-        assert_eq!(t.dependencies().count(), 2);
+        assert_eq!(t.dependency_set().len(), 2);
+    }
+
+    #[test]
+    fn the_dependency_set_is_shared_until_a_structure_changes() {
+        let a = Arc::new(0u32);
+        let b = Arc::new(1u32);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        t.set(0, inst(&a, &bytes(0)));
+        t.set(1, inst(&b, &bytes(1)));
+        let first = t.dependency_set();
+        assert_eq!(first.len(), 2);
+        t.set(1, inst(&b, &bytes(9)));
+        assert!(Arc::ptr_eq(&first, &t.dependency_set()), "a moved instance keeps the set");
+        t.set(1, inst(&a, &bytes(9)));
+        let after = t.dependency_set();
+        assert!(!Arc::ptr_eq(&first, &after), "an instance placing another structure makes a new set");
+        assert_eq!(after.len(), 1);
+        t.set(1, None);
+        assert_eq!(t.dependency_set().len(), 1, "a structure another instance still places stays");
     }
 
     #[test]

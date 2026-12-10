@@ -79,6 +79,11 @@ pub(crate) struct CommandIndices {
     /// [`last_successful_submission_index`]: Device::last_successful_submission_index
     pub(crate) active_submission_index: hal::FenceValue,
     pub(crate) next_acceleration_structure_build_command_index: u64,
+    /// The build command index the last submitted build of a bottom-level
+    /// structure took, 0 before any: a TLAS built at this index or later
+    /// places no structure built after it, so a bind of it need not look at
+    /// its structures one by one.
+    pub(crate) last_blas_build_command_index: u64,
 }
 
 /// Parameters provided to shaders via a uniform buffer of the type
@@ -732,6 +737,7 @@ impl Device {
                         active_submission_index: 0,
                         // By starting at one, we can put the result in a NonZeroU64.
                         next_acceleration_structure_build_command_index: 1,
+                        last_blas_build_command_index: 0,
                     },
                 ),
                 last_successful_submission_index: AtomicU64::new(0),

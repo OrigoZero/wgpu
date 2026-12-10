@@ -2046,8 +2046,10 @@ impl Queue {
                                 self.trace_submission(submit_index, commands);
                             }
 
-                            cmd_buf_data
-                                .set_acceleration_structure_dependencies(&submission.snatch_guard);
+                            cmd_buf_data.set_acceleration_structure_dependencies(
+                                &submission.snatch_guard,
+                                self.device.backend(),
+                            );
                             cmd_buf_data.into_baked_commands()
                         }
                         Err(err) => {
@@ -2589,6 +2591,7 @@ impl Queue {
         let built_index =
             NonZeroU64::new(command_indices_lock.next_acceleration_structure_build_command_index)
                 .unwrap();
+        command_indices_lock.last_blas_build_command_index = built_index.get();
 
         let new_blas = Arc::new(Blas {
             state: ResourceState::Valid(BlasState {
