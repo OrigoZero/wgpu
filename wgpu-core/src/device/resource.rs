@@ -4095,6 +4095,8 @@ impl Device {
         }
 
         used.optimize();
+        texture_init_actions
+            .sort_unstable_by_key(|action| action.texture.tracking_data.tracker_index());
 
         hal_entries.sort_by_key(|entry| entry.binding);
         for (a, b) in hal_entries.iter().zip(hal_entries.iter().skip(1)) {
@@ -4140,6 +4142,7 @@ impl Device {
             label: desc.label.to_string(),
             tracking_data: TrackingData::new(self.tracker_indices.bind_groups.clone()),
             used,
+            resources_alive_at: AtomicU64::new(u64::MAX),
             buffer_init_actions,
             texture_init_actions,
             dynamic_binding_info,

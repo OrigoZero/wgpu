@@ -388,7 +388,11 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
 
         for bind_group in self.pass.binder.list_active() {
             self.intermediate_trackers
-                .set_and_remove_from_usage_scope_sparse(&mut self.pass.scope, &bind_group.used);
+                .set_and_remove_from_usage_scope_sparse(
+                    &mut self.pass.scope,
+                    &bind_group.used,
+                    false,
+                );
 
             for tlas in bind_group.used.acceleration_structures.into_iter() {
                 self.pass.base.as_actions.push(AsAction::TraceTlas(
@@ -714,7 +718,6 @@ pub(super) fn encode_ray_tracing_pass(
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),
             merged_bind_groups: crate::FastHashSet::default(),
-            init_registered_bind_groups: crate::FastHashSet::default(),
             string_offset: 0,
 
             immediate_state: ImmediateState::default(),

@@ -152,6 +152,9 @@ pub struct EncodeProfile {
     /// The backend command buffers the finishes handed to their command
     /// buffers.
     pub raw_command_buffers: u32,
+    /// How many times the finishes' trackers set the state of a texture
+    /// (all of it, or the subresources one view or copy names).
+    pub texture_states_set: u64,
 }
 
 impl EncodeProfile {
@@ -249,6 +252,7 @@ std::thread_local! {
         counts: [0; STAGES],
         nanos: [0; STAGES],
         raw_command_buffers: 0,
+        texture_states_set: 0,
     }) };
 }
 
@@ -382,6 +386,16 @@ pub(crate) fn record(stage: EncodeStage, mark: Mark) {
         #[cfg(not(feature = "std"))]
         let _ = (stage, nanos);
     }
+}
+
+/// Adds `count` texture states a finish's trackers set to the account.
+pub(crate) fn record_texture_states_set(count: u64) {
+    #[cfg(feature = "std")]
+    if ON.with(Cell::get) {
+        ACCOUNT.with(|a| a.borrow_mut().texture_states_set += count);
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = count;
 }
 
 /// Adds `count` backend command buffers to the account.

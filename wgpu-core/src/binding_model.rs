@@ -20,7 +20,10 @@ use serde::Deserialize;
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-use wgpu_sync::OnceCell;
+use wgpu_sync::{
+    atomic::{AtomicU64, Ordering},
+    OnceCell,
+};
 use wgt::error::{ErrorType, WebGpuError};
 
 use crate::{
@@ -1779,7 +1782,13 @@ pub struct BindGroup {
     pub(crate) label: String,
     pub(crate) tracking_data: TrackingData,
     pub(crate) used: BindGroupStates,
+    /// The device's snatch epoch ([`SnatchGuard::snatch_epoch`]) at which
+    /// every buffer and texture of the group was last found alive, or
+    /// `u64::MAX` before the first such check. A buffer or texture goes away
+    /// only by a snatch, so while the epoch stands they all still live.
+    pub(crate) resources_alive_at: AtomicU64,
     pub(crate) buffer_init_actions: Vec<BufferInitTrackerAction>,
+    /// Sorted by the tracker index of the texture each acts on.
     pub(crate) texture_init_actions: Vec<TextureInitTrackerAction>,
     /// INVARIANT: Sorted by binding index order.
     pub(crate) dynamic_binding_info: Vec<BindGroupDynamicBindingData>,
@@ -1815,11 +1824,15 @@ impl BindGroup {
         &'a self,
         guard: &'a SnatchGuard,
     ) -> Result<&'a dyn hal::DynBindGroup, InvalidOrDestroyedResourceError> {
-        for buffer in self.used.buffers.used_resources() {
-            buffer.try_raw(guard)?;
-        }
-        for texture in self.used.views.used_textures() {
-            texture.try_raw(guard)?;
+        let epoch = guard.snatch_epoch();
+        if self.resources_alive_at.load(Ordering::Relaxed) != epoch {
+            for buffer in self.used.buffers.used_resources() {
+                buffer.try_raw(guard)?;
+            }
+            for texture in self.used.views.used_textures() {
+                texture.try_raw(guard)?;
+            }
+            self.resources_alive_at.store(epoch, Ordering::Relaxed);
         }
 
         self.state()?
@@ -1851,6 +1864,7 @@ impl BindGroup {
             label,
             tracking_data: TrackingData::new(device.tracker_indices.bind_groups.clone()),
             used: BindGroupStates::new(),
+            resources_alive_at: AtomicU64::new(u64::MAX),
             buffer_init_actions: Vec::new(),
             texture_init_actions: Vec::new(),
             dynamic_binding_info: Vec::new(),

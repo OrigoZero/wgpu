@@ -129,13 +129,6 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
     /// again.
     pub(crate) merged_bind_groups: FastHashSet<TrackerIndex>,
 
-    /// The bind groups whose memory init actions this pass has registered.
-    /// The initialization state those actions are checked against, and the
-    /// discarded surfaces they repair, change only between passes, so a
-    /// group's actions are registered once per pass however often it is
-    /// bound again.
-    pub(crate) init_registered_bind_groups: FastHashSet<TrackerIndex>,
-
     pub(crate) binder: Binder,
 
     pub(crate) temp_offsets: Vec<u32>,
@@ -202,7 +195,7 @@ where
         // usages in the scope.
         if merge_bind_groups && state.merged_bind_groups.insert(bind_group.tracker_index()) {
             unsafe {
-                state.scope.merge_bind_group(&bind_group.used)?;
+                state.scope.merge_bind_group_deferred(bind_group)?;
             }
         }
         //Note: stateless trackers are not merged: the lifetime reference
@@ -239,8 +232,9 @@ pub(super) fn flush_bindings_helper(
 
     for (i, bind_group, dynamic_offsets) in entries {
         if state
-            .init_registered_bind_groups
-            .insert(bind_group.tracker_index())
+            .base
+            .texture_memory_actions
+            .first_registration_of(bind_group.tracker_index())
         {
             state.base.buffer_memory_init_actions.extend(
                 bind_group.buffer_init_actions.iter().filter_map(|action| {
@@ -259,6 +253,13 @@ pub(super) fn flush_bindings_helper(
                         .register_init_action(action, None),
                 );
             }
+        } else {
+            state.pending_discard_init_fixups.extend(
+                state
+                    .base
+                    .texture_memory_actions
+                    .register_init_actions_on_discards(&bind_group.texture_init_actions),
+            );
         }
 
         let used_resource = bind_group

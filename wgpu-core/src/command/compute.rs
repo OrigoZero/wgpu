@@ -5,6 +5,7 @@ use wgt::{
 };
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
+use arrayvec::ArrayVec;
 use core::{convert::Infallible, fmt, str};
 
 use crate::{
@@ -378,8 +379,9 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
     ) -> Result<(), ComputePassErrorInner> {
         use super::encode_profile::{record, start, EncodeStage};
         let mark = start();
+        let mut deferred = ArrayVec::<bool, { hal::MAX_BIND_GROUPS }>::new();
         for bind_group in self.pass.binder.list_active() {
-            unsafe { self.pass.scope.merge_bind_group(&bind_group.used)? };
+            deferred.push(unsafe { self.pass.scope.merge_bind_group_deferred(bind_group)? });
         }
 
         // Add the indirect buffer. Because usage scopes are per-dispatch, this
@@ -402,8 +404,20 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
             &mut self.intermediate_trackers,
             self.pass.base.tracker,
         );
-        for bind_group in self.pass.binder.list_active() {
-            tracker.set_and_remove_from_usage_scope_sparse(&mut self.pass.scope, &bind_group.used);
+        // The groups the scope kept as one entry are set first, leaving out
+        // the textures the scope holds otherwise, which the other groups
+        // then set with every usage the dispatch has of them.
+        tracker
+            .textures
+            .set_deferred_from_usage_scope(&self.pass.scope.textures);
+        self.pass.scope.textures.clear_deferred();
+        for (bind_group, &textures_deferred) in self.pass.binder.list_active().zip(deferred.iter())
+        {
+            tracker.set_and_remove_from_usage_scope_sparse(
+                &mut self.pass.scope,
+                &bind_group.used,
+                textures_deferred,
+            );
         }
 
         if track_indirect_buffer {
@@ -721,7 +735,6 @@ pub(super) fn encode_compute_pass(
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),
             merged_bind_groups: crate::FastHashSet::default(),
-            init_registered_bind_groups: crate::FastHashSet::default(),
             string_offset: 0,
             immediate_state: ImmediateState::default(),
         },

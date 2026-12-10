@@ -1452,6 +1452,7 @@ impl CommandEncoder {
         cmd_buf_data.encoder.close_if_open()?;
         encode_profile::record(encode_profile::EncodeStage::Close, close_mark);
         encode_profile::record_raw_command_buffers(cmd_buf_data.encoder.list.len());
+        encode_profile::record_texture_states_set(cmd_buf_data.trackers.textures.take_states_set());
         encode_profile::record(encode_profile::EncodeStage::Finish, finish_mark);
 
         // Note: if we want to stop tracking the swapchain texture view,
