@@ -275,6 +275,11 @@ pub struct Device {
     /// [`active_submission_index`]: CommandIndices::active_submission_index
     pub(crate) last_successful_submission_index: hal::AtomicFenceValue,
 
+    /// How many times a submission recorded a texture's subresource as
+    /// discarded, counted after the texture's initialization state says so.
+    /// While it stands, no texture found initialized has lost its contents.
+    pub(crate) texture_discards: AtomicU64,
+
     pub(crate) fence: ManuallyDrop<Box<dyn hal::DynFence>>,
     pub(crate) snatchable_lock: SnatchLock,
 
@@ -366,6 +371,7 @@ const _: () = {
             counters,
             command_indices,
             last_successful_submission_index,
+            texture_discards: _,
             fence,
             snatchable_lock,
             valid,
@@ -741,6 +747,7 @@ impl Device {
                     },
                 ),
                 last_successful_submission_index: AtomicU64::new(0),
+                texture_discards: AtomicU64::new(0),
                 fence: ManuallyDrop::new(fence),
                 snatchable_lock: unsafe { SnatchLock::new(rank::DEVICE_SNATCHABLE_LOCK) },
                 valid: AtomicBool::new(true),
@@ -4144,7 +4151,9 @@ impl Device {
             used,
             resources_alive_at: AtomicU64::new(u64::MAX),
             buffer_init_actions,
+            buffers_initialized: AtomicBool::new(false),
             texture_init_actions,
+            textures_initialized_at: AtomicU64::new(u64::MAX),
             dynamic_binding_info,
             late_buffer_binding_infos,
         };

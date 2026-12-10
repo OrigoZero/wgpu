@@ -75,6 +75,11 @@ impl CommandBufferTextureMemoryActions {
         self.discards.push(discard);
     }
 
+    /// How many init actions the command buffer has registered.
+    pub(crate) fn init_actions_len(&self) -> usize {
+        self.init_actions.len()
+    }
+
     /// Whether the bind group at `index` has its init actions registered for
     /// the first time in this command buffer, which the caller then does.
     pub(crate) fn first_registration_of(&mut self, index: TrackerIndex) -> bool {
@@ -490,6 +495,9 @@ impl BakedCommands {
                         surface_discard.mip_level,
                         surface_discard.layer_or_depth_slice,
                     );
+                device
+                    .texture_discards
+                    .fetch_add(1, wgpu_sync::atomic::Ordering::Release);
             }
         }
 

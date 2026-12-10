@@ -716,14 +716,22 @@ impl TextureTracker {
     }
 
     /// Sets each of `views` to `usage`, the views of the taken group at
-    /// `group` in `taken`.
+    /// `group` in `taken`. A view naming the subresources of the texture the
+    /// view before it named is set already.
     fn set_views(
         &mut self,
         views: &[(Arc<TextureView>, TextureUses)],
         usage: TextureUses,
         group: usize,
     ) {
+        let mut previous: Option<&TextureView> = None;
         for (view, _) in views {
+            if previous.is_some_and(|p| {
+                Arc::ptr_eq(&p.parent, &view.parent) && p.selector == view.selector
+            }) {
+                continue;
+            }
+            previous = Some(view);
             let index = view.parent.tracker_index().as_usize();
             self.allow_index(index);
             self.tracker_assert_in_bounds(index);

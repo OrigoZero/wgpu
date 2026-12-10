@@ -18,6 +18,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::str;
 use thiserror::Error;
+use wgpu_sync::atomic::Ordering;
 use wgt::DynamicOffset;
 
 #[derive(Clone, Debug, Error)]
@@ -231,11 +232,12 @@ pub(super) fn flush_bindings_helper(
     let pipeline_layout = state.binder.pipeline_layout.as_ref().unwrap();
 
     for (i, bind_group, dynamic_offsets) in entries {
-        if state
+        let first_registration = state
             .base
             .texture_memory_actions
-            .first_registration_of(bind_group.tracker_index())
-        {
+            .first_registration_of(bind_group.tracker_index());
+        if first_registration && !bind_group.buffers_initialized.load(Ordering::Acquire) {
+            let before = state.base.buffer_memory_init_actions.len();
             state.base.buffer_memory_init_actions.extend(
                 bind_group.buffer_init_actions.iter().filter_map(|action| {
                     action
@@ -245,13 +247,29 @@ pub(super) fn flush_bindings_helper(
                         .check_action(action)
                 }),
             );
+            if state.base.buffer_memory_init_actions.len() == before {
+                bind_group
+                    .buffers_initialized
+                    .store(true, Ordering::Release);
+            }
+        }
+        // The discard count is read before the textures are, so a discard
+        // recorded while they are read moves it past the count stored.
+        let discards = state.base.device.texture_discards.load(Ordering::Acquire);
+        if first_registration
+            && bind_group.textures_initialized_at.load(Ordering::Acquire) != discards
+        {
+            let actions = &mut state.base.texture_memory_actions;
+            let before = actions.init_actions_len();
             for action in bind_group.texture_init_actions.iter() {
-                state.pending_discard_init_fixups.extend(
-                    state
-                        .base
-                        .texture_memory_actions
-                        .register_init_action(action, None),
-                );
+                state
+                    .pending_discard_init_fixups
+                    .extend(actions.register_init_action(action, None));
+            }
+            if actions.init_actions_len() == before {
+                bind_group
+                    .textures_initialized_at
+                    .store(discards, Ordering::Release);
             }
         } else {
             state.pending_discard_init_fixups.extend(

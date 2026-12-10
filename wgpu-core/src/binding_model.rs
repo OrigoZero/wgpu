@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use wgpu_sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     OnceCell,
 };
 use wgt::error::{ErrorType, WebGpuError};
@@ -1788,8 +1788,16 @@ pub struct BindGroup {
     /// only by a snatch, so while the epoch stands they all still live.
     pub(crate) resources_alive_at: AtomicU64,
     pub(crate) buffer_init_actions: Vec<BufferInitTrackerAction>,
+    /// Whether every buffer range of `buffer_init_actions` was found
+    /// initialized. A buffer's range, once initialized, stays so.
+    pub(crate) buffers_initialized: AtomicBool,
     /// Sorted by the tracker index of the texture each acts on.
     pub(crate) texture_init_actions: Vec<TextureInitTrackerAction>,
+    /// The device's discard count ([`Device::texture_discards`]) at which
+    /// every texture range of `texture_init_actions` was last found
+    /// initialized, or `u64::MAX` before. While the count stands they still
+    /// are.
+    pub(crate) textures_initialized_at: AtomicU64,
     /// INVARIANT: Sorted by binding index order.
     pub(crate) dynamic_binding_info: Vec<BindGroupDynamicBindingData>,
     /// Actual binding sizes for buffers that don't have `min_binding_size`
@@ -1866,7 +1874,9 @@ impl BindGroup {
             used: BindGroupStates::new(),
             resources_alive_at: AtomicU64::new(u64::MAX),
             buffer_init_actions: Vec::new(),
+            buffers_initialized: AtomicBool::new(false),
             texture_init_actions: Vec::new(),
+            textures_initialized_at: AtomicU64::new(u64::MAX),
             dynamic_binding_info: Vec::new(),
             late_buffer_binding_infos: Vec::new(),
             device,
