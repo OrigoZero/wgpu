@@ -358,7 +358,7 @@ impl Device {
             flags: desc.flags,
             update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
-            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
+            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Arc::from([])),
             instances: Mutex::new(
                 rank::TLAS_INSTANCES,
                 crate::tlas_instances::TlasInstances::new(

@@ -386,7 +386,9 @@ pub(crate) struct BlasBuilt {
 #[derive(Debug, Clone)]
 pub(crate) struct TlasBuild {
     pub tlas: Arc<Tlas>,
-    pub dependencies: Vec<Arc<Blas>>,
+    /// The structures the TLAS's instances place, each once: the TLAS's own
+    /// shared set ([`crate::tlas_instances::TlasInstances::dependency_set`]).
+    pub dependencies: Arc<[Arc<Blas>]>,
     pub max_intersection_idx: Option<u32>,
     pub required_intersection_types: Vec<resource::TlasIntersectionType>,
     /// `None` for a structure marked built without a build.

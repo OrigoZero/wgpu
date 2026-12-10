@@ -3973,7 +3973,8 @@ pub struct Tlas {
     pub(crate) flags: wgt::AccelerationStructureFlags,
     pub(crate) update_mode: wgt::AccelerationStructureUpdateMode,
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
-    pub(crate) dependencies: RwLock<Vec<Arc<Blas>>>,
+    /// The structures its last submitted build's instances place, each once.
+    pub(crate) dependencies: RwLock<Arc<[Arc<Blas>]>>,
     pub(crate) max_intersection_index: RwLock<Option<u32>>,
     /// Every instance the TLAS was given, and what its instance buffer holds.
     pub(crate) instances: Mutex<crate::tlas_instances::TlasInstances>,
@@ -4056,7 +4057,7 @@ impl Tlas {
             flags: desc.flags,
             update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
-            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
+            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Arc::from([])),
             device,
             max_intersection_index: RwLock::new(rank::TLAS_MAX_INTERSECTION_IDX, None),
             required_intersection_types: RwLock::new(

@@ -1,9 +1,5 @@
 use alloc::{sync::Arc, vec::Vec};
-use core::{
-    cmp::max,
-    num::NonZeroU64,
-    ops::Deref,
-};
+use core::{cmp::max, num::NonZeroU64};
 
 use wgt::{math::align_to, BufferUsages, BufferUses, Features};
 
@@ -95,7 +91,7 @@ impl super::CommandEncoder {
                     tlas.check_is_valid()?;
                     build_command.tlas_s_built.push(TlasBuild {
                         tlas,
-                        dependencies: Vec::new(),
+                        dependencies: Arc::from([]),
                         max_intersection_idx: None,
                         required_intersection_types: Vec::new(),
                         shape: None,
@@ -338,13 +334,13 @@ pub(crate) fn build_acceleration_structures(
         }
         let (encode_index, shape, update) = instances.begin_encode(prefer_update);
         let upload = instances.upload();
-        let dependencies: Vec<Arc<Blas>> = instances.dependencies().cloned().collect();
+        let dependencies = instances.dependency_set();
         let max_intersection_idx = instances.max_intersection_index();
         let required_intersection_types = instances.required_intersection_types().collect();
         let instance_count = instances.active();
         drop(instances);
 
-        for blas in &dependencies {
+        for blas in dependencies.iter() {
             state.tracker.blas_s.insert_single(blas.clone());
         }
 
@@ -589,6 +585,9 @@ impl CommandBufferMutable {
                     .unwrap();
 
                     command_index_guard.next_acceleration_structure_build_command_index += 1;
+                    if !build.blas_s_built.is_empty() {
+                        command_index_guard.last_blas_build_command_index = build_command_index.get();
+                    }
                     for BlasBuilt {
                         blas,
                         shape,
@@ -620,12 +619,23 @@ impl CommandBufferMutable {
                     }
 
                     for tlas_build in build.tlas_s_built.iter() {
-                        for blas in &tlas_build.dependencies {
-                            if blas.built_index.read().is_none() {
-                                return Err(ValidateAsActionsError::UsedUnbuiltBlas(
-                                    blas.error_ident(),
-                                    tlas_build.tlas.error_ident(),
-                                ));
+                        // A structure once built stays built, so the set the
+                        // TLAS's last submitted build was checked against holds
+                        // only built structures: a build placing that same set
+                        // (its instances moved, none placing another
+                        // structure) is not checked again.
+                        let checked = Arc::ptr_eq(
+                            &tlas_build.dependencies,
+                            &tlas_build.tlas.dependencies.read(),
+                        );
+                        if !checked {
+                            for blas in tlas_build.dependencies.iter() {
+                                if blas.built_index.read().is_none() {
+                                    return Err(ValidateAsActionsError::UsedUnbuiltBlas(
+                                        blas.error_ident(),
+                                        tlas_build.tlas.error_ident(),
+                                    ));
+                                }
                             }
                         }
                         {
@@ -639,11 +649,7 @@ impl CommandBufferMutable {
                             }
                         }
                         *tlas_build.tlas.built_index.write() = Some(build_command_index);
-                        tlas_build
-                            .tlas
-                            .dependencies
-                            .write()
-                            .clone_from(&tlas_build.dependencies);
+                        *tlas_build.tlas.dependencies.write() = tlas_build.dependencies.clone();
                         *tlas_build.tlas.max_intersection_index.write() =
                             tlas_build.max_intersection_idx;
                         *tlas_build.tlas.required_intersection_types.write() =
@@ -652,12 +658,19 @@ impl CommandBufferMutable {
                 }
                 AsAction::BindTlas(tlas) => {
                     let tlas_build_index = tlas.built_index.read();
-                    let dependencies = tlas.dependencies.read();
-
-                    if (*tlas_build_index).is_none() {
+                    let Some(tlas_built) = *tlas_build_index else {
                         return Err(ValidateAsActionsError::UsedUnbuiltTlas(tlas.error_ident()));
+                    };
+                    // Every structure the TLAS places was built when its build
+                    // was checked. While no structure was built after the TLAS,
+                    // none it places can be newer than it, and a structure the
+                    // TLAS holds is not destroyed while it holds it: a bind
+                    // costs the same whatever the TLAS places.
+                    if command_index_guard.last_blas_build_command_index <= tlas_built.get() {
+                        continue;
                     }
-                    for blas in dependencies.deref() {
+                    let dependencies = tlas.dependencies.read();
+                    for blas in dependencies.iter() {
                         let blas_build_index = *blas.built_index.read();
                         if blas_build_index.is_none() {
                             return Err(ValidateAsActionsError::UsedUnbuiltBlas(
@@ -728,15 +741,32 @@ impl CommandBufferMutable {
         Ok(())
     }
 
-    pub(crate) fn set_acceleration_structure_dependencies(&self, snatch_guard: &SnatchGuard) {
+    /// Hand the backend the bottom-level structures the command buffer's
+    /// builds and bound TLASes reach, for a backend that has to make them
+    /// resident itself (Metal's residency sets). Every other backend's
+    /// traversal reaches them through the TLAS, and is handed none. A TLAS bound
+    /// several times is read once.
+    pub(crate) fn set_acceleration_structure_dependencies(
+        &self,
+        snatch_guard: &SnatchGuard,
+        backend: wgt::Backend,
+    ) {
         profiling::scope!("CommandEncoder::[submission]::set_acceleration_structure_dependencies");
+        if backend != wgt::Backend::Metal {
+            return;
+        }
         let mut dependencies = Vec::new();
+        let mut bound: Vec<*const Tlas> = Vec::new();
         for action in &self.as_actions {
             match action {
                 AsAction::Build(build) => {
                     dependencies.extend(build.blas_s_built.iter().map(|built| built.blas.clone()));
                 }
                 AsAction::BindTlas(tlas) => {
+                    if bound.contains(&Arc::as_ptr(tlas)) {
+                        continue;
+                    }
+                    bound.push(Arc::as_ptr(tlas));
                     dependencies.extend(tlas.dependencies.read().iter().map(Arc::clone));
                 }
                 // Any tlas traced against must also be bound.
