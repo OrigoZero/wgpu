@@ -145,13 +145,15 @@ pub enum WaitIdleError {
 }
 
 impl WaitIdleError {
-    pub fn to_poll_error(&self) -> Option<wgt::PollError> {
-        match self {
-            WaitIdleError::Timeout => Some(wgt::PollError::Timeout),
-            &WaitIdleError::WrongSubmissionIndex(a, b) => {
-                Some(wgt::PollError::WrongSubmissionIndex(a, b))
-            }
-            _ => None,
+    /// What [`Device::poll`](crate::device::Device::poll) answers for this
+    /// error. Every device error a poll meets comes from the driver's answer
+    /// to a wait on, or a read of, the device's fence, and loses the device
+    /// before the poll returns, so each is [`wgt::PollError::DeviceLost`].
+    pub fn to_poll_error(&self) -> wgt::PollError {
+        match *self {
+            WaitIdleError::Timeout => wgt::PollError::Timeout,
+            WaitIdleError::WrongSubmissionIndex(a, b) => wgt::PollError::WrongSubmissionIndex(a, b),
+            WaitIdleError::Device(_) => wgt::PollError::DeviceLost,
         }
     }
 }

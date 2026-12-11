@@ -913,7 +913,8 @@ impl Device {
     /// reset: every later wait on the device's fence, read of it and queue
     /// submission answers [`hal::DeviceError::Lost`]. The first of them loses
     /// the device the way a real reset does, running the device-lost
-    /// callback with [`DeviceLostReason::Unknown`].
+    /// callback with [`DeviceLostReason::Unknown`], and [`Device::poll`]
+    /// answers [`wgt::PollError::DeviceLost`] from then on.
     ///
     /// This is how an application exercises its recovery from a driver
     /// reset; [`Device::destroy`] is a loss the application asks for, which
