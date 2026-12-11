@@ -175,11 +175,13 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn active(&self) -> u32 {
         self.active
     }
 
     /// How many instances hold a transform the device writes.
+    #[cfg(test)]
     pub(crate) fn device_transforms(&self) -> u32 {
         self.device_count
     }
@@ -327,7 +329,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
     fn stage_run(&self, first: usize, last: usize, out: &mut InstanceUpload) {
         let stride = self.stride;
         let mut run_start = first;
-        let mut flush = |from: usize, to: usize, out: &mut InstanceUpload| {
+        let flush = |from: usize, to: usize, out: &mut InstanceUpload| {
             if from >= to {
                 return;
             }
