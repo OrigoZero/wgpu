@@ -90,6 +90,7 @@ mod snatch;
 pub mod storage;
 mod timestamp_normalization;
 mod track;
+pub use track::{LAZY_GROUP_TAKES, SUBMITTED_TEXTURE_SETS};
 mod weak_vec;
 // This is public for users who pre-compile shaders while still wanting to
 // preserve all run-time checks that `wgpu-core` does.

@@ -311,10 +311,9 @@ fn setting_the_group_in_more_render_passes_sets_no_more_member_states() {
     };
     let one = passes(1);
     let ten = passes(10);
-    assert!(
-        one >= u64::from(MEMBERS),
-        "the first pass sets every member: {one}"
-    );
+    // The group's members stand at its usage with no entry of their own
+    // (`LAZY_GROUP_TAKES`): the first pass sets its attachment alone.
+    assert!(one <= 2, "the first pass set {one} texture states");
     // Each further pass sets its attachment, and no member.
     assert!(
         ten - one <= 9,
@@ -349,10 +348,9 @@ fn dispatching_with_the_group_again_sets_no_more_member_states() {
     };
     let one = dispatches(1);
     let ten = dispatches(10);
-    assert!(
-        one >= u64::from(MEMBERS),
-        "the first dispatch sets every member: {one}"
-    );
+    // The group's members stand at its usage with no entry of their own
+    // (`LAZY_GROUP_TAKES`): the first dispatch sets its storage texture alone.
+    assert!(one <= 2, "the first dispatch set {one} texture states");
     // Each further dispatch sets its storage texture, and no member.
     assert!(
         ten - one <= 9,

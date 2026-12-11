@@ -31,7 +31,6 @@ use crate::{
 use hal::TextureBarrier;
 
 use arrayvec::ArrayVec;
-use bit_vec::BitVec;
 use naga::FastHashMap;
 
 use wgt::{strict_assert, strict_assert_eq, TextureSelector, TextureUses};
@@ -629,6 +628,26 @@ pub(crate) trait TextureTrackerSetSingle {
     ) -> Drain<'_, PendingTransition<TextureUses>>;
 }
 
+/// Whether a command buffer takes a group kept as one entry without setting
+/// the state of each texture it holds: the textures stand at the group's usage
+/// for the whole command buffer, set only once something else sets their
+/// state, and the device's tracker settles them once per group rather than
+/// at every submission ([`DeviceTextureTracker`]). On by default; off, every
+/// command buffer sets every texture of each group it takes, and every
+/// submission walks them.
+pub static LAZY_GROUP_TAKES: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(true);
+
+/// How many times a device's tracker has set a texture's state from a
+/// submitted command buffer: each texture with an entry in it, and each
+/// texture of a group it took that the tracker set to the group's usage.
+pub static SUBMITTED_TEXTURE_SETS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+fn count_submitted_sets(n: usize) {
+    SUBMITTED_TEXTURE_SETS.fetch_add(n as u64, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// A bind group a usage scope kept as one entry, whose views a
 /// [`TextureTracker`] has taken: every view's subresources are in the group's
 /// usage, except on the textures listed in `changed`.
@@ -652,11 +671,18 @@ pub(crate) struct TextureTracker {
     ordered_uses_mask: TextureUses,
 
     /// The groups kept as one entry whose views this tracker has taken, so
-    /// taking a group again sets only the textures changed since.
+    /// taking a group again sets only the textures changed since. A texture
+    /// a taken group holds and the tracker has no entry for stands at that
+    /// group's usage for the whole command buffer, from its start: the
+    /// tracker sets it only once something else sets its state
+    /// ([`Self::materialize`]), and the device's tracker settles it at submit
+    /// ([`DeviceTextureTracker::set_from_tracker_and_drain_transitions`]).
     taken: Vec<TakenGroup>,
-    /// The tracker indices of the textures the groups in `taken` hold.
-    taken_textures: BitVec<usize>,
-
+    /// How many groups the tracker had taken before the latest
+    /// [`Self::set_deferred_from_usage_scope`]: the textures that call left to
+    /// its caller stand at none of the groups it took, so they take their
+    /// state from the groups taken before it.
+    fresh_from: usize,
     /// How many times the tracker set the state of a texture (all of it, or
     /// the subresources one view or copy names), with the sets of the
     /// trackers it took states from ([`Self::set_from_tracker`]).
@@ -676,7 +702,7 @@ impl TextureTracker {
             ordered_uses_mask,
 
             taken: Vec::new(),
-            taken_textures: BitVec::default(),
+            fresh_from: 0,
 
             states_set: 0,
         }
@@ -699,7 +725,7 @@ impl TextureTracker {
     /// the group at `except` in `taken`.
     fn note_set(&mut self, index: usize, except: Option<usize>) {
         self.states_set += 1;
-        if !self.taken_textures.get(index).unwrap_or(false) {
+        if self.taken.is_empty() {
             return;
         }
         // SAFETY: the tracker holds the texture whose state was just set, so
@@ -772,59 +798,149 @@ impl TextureTracker {
     /// those transitions are stored within the tracker. A subsequent
     /// call to [`Self::drain_transitions`] is needed to get those transitions.
     pub fn set_deferred_from_usage_scope(&mut self, scope: &TextureUsageScope) {
+        self.fresh_from = self.taken.len();
         for group in scope.deferred.iter() {
-            let views = &group.used.views;
-            let usage = views
+            let usage = group
+                .used
+                .views
                 .deferrable_use()
                 .expect("a group kept as one entry has one usage");
-            let held_by_scope = |index: usize| scope.metadata.contains(index);
+            self.take_group(group, usage, |index| scope.metadata.contains(index));
+        }
+    }
 
-            if let Some(position) = self
-                .taken
-                .iter()
-                .position(|taken| Arc::ptr_eq(&taken.group, group))
-            {
-                let mut changed = mem::take(&mut self.taken[position].changed);
-                changed.sort_unstable();
-                changed.dedup();
-                for &index in changed.iter() {
-                    if !held_by_scope(index) {
-                        self.set_views(views.views_of(index), usage, position);
+    /// Takes the views of `group`, kept as one entry at `usage`, leaving out
+    /// the textures `held` names, which the caller sets afterwards.
+    ///
+    /// Taken again, the group sets the textures whose state the tracker set
+    /// since. Taken the first time, it sets the textures the tracker already
+    /// has an entry for; the others stand at its usage with no entry of
+    /// their own ([`LAZY_GROUP_TAKES`]), unless an earlier group holds them
+    /// at another usage, when they are set.
+    fn take_group(
+        &mut self,
+        group: &Arc<BindGroup>,
+        usage: TextureUses,
+        held: impl Fn(usize) -> bool,
+    ) {
+        let views = &group.used.views;
+        if let Some(position) = self
+            .taken
+            .iter()
+            .position(|taken| Arc::ptr_eq(&taken.group, group))
+        {
+            let mut changed = mem::take(&mut self.taken[position].changed);
+            changed.sort_unstable();
+            changed.dedup();
+            for &index in changed.iter() {
+                if !held(index) {
+                    self.set_views(views.views_of(index), usage, position);
+                }
+            }
+            changed.clear();
+            self.taken[position].changed = changed;
+            return;
+        }
+
+        let position = self.taken.len();
+        let lazy = LAZY_GROUP_TAKES.load(core::sync::atomic::Ordering::Relaxed);
+        if lazy {
+            // The textures with an entry of their own that the group holds.
+            let entered: Vec<usize> = self
+                .metadata
+                .owned_indices()
+                .filter(|&index| !held(index) && views.holds(index))
+                .collect();
+            // The textures an earlier group holds at another usage.
+            let mut crossed = Vec::new();
+            if self.taken.iter().any(|t| t.usage != usage) {
+                let mut rest = views.views.as_slice();
+                while let Some((first, _)) = rest.first() {
+                    let index = first.parent.tracker_index().as_usize();
+                    let len = rest
+                        .iter()
+                        .take_while(|(view, _)| view.parent.tracker_index().as_usize() == index)
+                        .count();
+                    rest = &rest[len..];
+                    if !held(index)
+                        && !self.metadata.contains(index)
+                        && self
+                            .taken_holding(index, position)
+                            .is_some_and(|p| self.taken[p].usage != usage)
+                    {
+                        crossed.push(index);
                     }
                 }
-                changed.clear();
-                self.taken[position].changed = changed;
-                continue;
             }
-
-            let position = self.taken.len();
+            for &index in &crossed {
+                self.materialize(index, position);
+            }
             self.taken.push(TakenGroup {
                 group: group.clone(),
                 usage,
                 changed: Vec::new(),
             });
-            for (view, _) in views.views.iter() {
-                let index = view.parent.tracker_index().as_usize();
-                if index >= self.taken_textures.len() {
-                    self.taken_textures
-                        .grow(index + 1 - self.taken_textures.len(), false);
-                }
-                self.taken_textures.set(index, true);
+            for index in entered.into_iter().chain(crossed) {
+                self.set_views(views.views_of(index), usage, position);
             }
-            let mut rest = views.views.as_slice();
-            while let Some((first, _)) = rest.first() {
-                let index = first.parent.tracker_index().as_usize();
-                let len = rest
-                    .iter()
-                    .take_while(|(view, _)| view.parent.tracker_index().as_usize() == index)
-                    .count();
-                let (texture_views, tail) = rest.split_at(len);
-                if !held_by_scope(index) {
-                    self.set_views(texture_views, usage, position);
-                }
-                rest = tail;
-            }
+            return;
         }
+
+        self.taken.push(TakenGroup {
+            group: group.clone(),
+            usage,
+            changed: Vec::new(),
+        });
+        let mut rest = views.views.as_slice();
+        while let Some((first, _)) = rest.first() {
+            let index = first.parent.tracker_index().as_usize();
+            let len = rest
+                .iter()
+                .take_while(|(view, _)| view.parent.tracker_index().as_usize() == index)
+                .count();
+            let (texture_views, tail) = rest.split_at(len);
+            if !held(index) {
+                self.materialize(index, position);
+                self.set_views(texture_views, usage, position);
+            }
+            rest = tail;
+        }
+    }
+
+    /// The position in `taken`, among its first `before` groups, of the
+    /// first group holding a view of the texture at `index`.
+    fn taken_holding(&self, index: usize, before: usize) -> Option<usize> {
+        self.taken[..before.min(self.taken.len())]
+            .iter()
+            .position(|taken| taken.group.used.views.holds(index))
+    }
+
+    /// Gives the texture at `index`, which a taken group among the first
+    /// `before` holds and the tracker has no entry for, an entry at that
+    /// group's usage: the state it has stood at since the group was taken.
+    /// The tracker then sets its state as it sets any other's.
+    fn materialize(&mut self, index: usize, before: usize) {
+        if self.metadata.contains(index) {
+            return;
+        }
+        if let Some(position) = self.taken_holding(index, before) {
+            let group = self.taken[position].group.clone();
+            let usage = self.taken[position].usage;
+            self.set_views(group.used.views.views_of(index), usage, position);
+        }
+    }
+
+    /// Whether the texture at `index` stands at a taken group's usage with no
+    /// entry of its own.
+    fn implicit(&self, index: usize) -> bool {
+        !self.metadata.contains(index) && self.taken_holding(index, self.taken.len()).is_some()
+    }
+
+    /// The groups this tracker took, each with its usage: the textures they
+    /// hold that [`Self::used_resources`] leaves out stand at that usage for
+    /// the whole command buffer.
+    pub(crate) fn taken_groups(&self) -> impl Iterator<Item = (&Arc<BindGroup>, TextureUses)> + '_ {
+        self.taken.iter().map(|t| (&t.group, t.usage))
     }
 
     /// Sets the size of all the vectors inside the tracker.
@@ -852,10 +968,8 @@ impl TextureTracker {
         self.end_set.complex.clear();
         self.metadata.clear_owned();
         self.temp.clear();
-        if !self.taken.is_empty() {
-            self.taken.clear();
-            self.taken_textures.truncate(0);
-        }
+        self.taken.clear();
+        self.fresh_from = 0;
         self.states_set = 0;
     }
 
@@ -868,7 +982,8 @@ impl TextureTracker {
 
     /// Returns true if the tracker owns the given texture.
     pub fn contains(&self, texture: &Texture) -> bool {
-        self.metadata.contains(texture.tracker_index().as_usize())
+        let index = texture.tracker_index().as_usize();
+        self.metadata.contains(index) || self.implicit(index)
     }
 
     /// Returns a list of all textures tracked.
@@ -911,6 +1026,7 @@ impl TextureTracker {
 
         self.tracker_assert_in_bounds(index);
 
+        self.materialize(index, self.taken.len());
         unsafe {
             insert_or_barrier_update(
                 &texture.full_range,
@@ -948,9 +1064,20 @@ impl TextureTracker {
         }
         self.states_set += tracker.states_set;
 
+        // The groups `tracker` took stand at their usage throughout it, as
+        // they would had this tracker taken them; the textures it has entries
+        // for are set after them, from the groups taken before.
+        let before = self.taken.len();
+        for taken in tracker.taken.iter() {
+            self.take_group(&taken.group, taken.usage, |index| {
+                tracker.metadata.contains(index)
+            });
+        }
+
         for index in tracker.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
             tracker.tracker_assert_in_bounds(index);
+            self.materialize(index, before);
             unsafe {
                 let texture_selector = &tracker.metadata.get_resource_unchecked(index).full_range;
                 insert_or_barrier_update(
@@ -991,10 +1118,12 @@ impl TextureTracker {
         }
 
         self.set_deferred_from_usage_scope(scope);
+        let before = self.fresh_from;
 
         for index in scope.metadata.owned_indices() {
             self.tracker_assert_in_bounds(index);
             scope.tracker_assert_in_bounds(index);
+            self.materialize(index, before);
             unsafe {
                 let texture_selector = &scope.metadata.get_resource_unchecked(index).full_range;
                 insert_or_barrier_update(
@@ -1050,6 +1179,7 @@ impl TextureTracker {
             if unsafe { !scope.metadata.contains_unchecked(index) } {
                 continue;
             }
+            self.materialize(index, self.fresh_from);
             let texture_selector = &view.parent.full_range;
             // SAFETY: we checked that the index is in bounds for the scope, and
             // called `set_size` to ensure it is valid for `self`.
@@ -1087,12 +1217,27 @@ impl TextureTrackerSetSingle for TextureTracker {
     }
 }
 
+/// A group a submitted command buffer took without entries for its textures
+/// ([`LAZY_GROUP_TAKES`]), whose textures the device's tracker has set to its
+/// usage: they stand there except the ones listed in `changed`.
+struct SettledGroup {
+    group: Weak<BindGroup>,
+    usage: TextureUses,
+    /// Tracker indices of the group's textures whose state the device's
+    /// tracker set since, to something other than `usage`. May repeat an
+    /// index.
+    changed: Vec<usize>,
+}
+
 /// Stores all texture state within a device.
 pub(crate) struct DeviceTextureTracker {
     current_state_set: TextureStateSet,
     metadata: ResourceMetadata<Weak<Texture>>,
     temp: Vec<PendingTransition<TextureUses>>,
     ordered_uses_mask: TextureUses,
+    /// The groups whose textures the tracker has set to their usage, so a
+    /// submission taking one again sets only the textures changed since.
+    settled: Vec<SettledGroup>,
 }
 
 impl DeviceTextureTracker {
@@ -1102,12 +1247,120 @@ impl DeviceTextureTracker {
             metadata: ResourceMetadata::new(),
             temp: Vec::new(),
             ordered_uses_mask,
+            settled: Vec::new(),
         }
     }
 
     fn tracker_assert_in_bounds(&self, index: usize) {
         self.metadata.tracker_assert_in_bounds(index);
         self.current_state_set.tracker_assert_in_bounds(index);
+    }
+
+    /// Notes that the tracker set the state of the texture at `index`, for
+    /// each settled group holding it that it no longer stands at.
+    fn note_set(&mut self, index: usize) {
+        if self.settled.is_empty() {
+            return;
+        }
+        // SAFETY: the tracker just set the state at `index`, so it is in bounds.
+        let state = unsafe { *self.current_state_set.simple.get_unchecked(index) };
+        for settled in self.settled.iter_mut() {
+            if state == settled.usage {
+                continue;
+            }
+            if settled
+                .group
+                .upgrade()
+                .is_some_and(|group| group.used.views.holds(index))
+            {
+                settled.changed.push(index);
+            }
+        }
+    }
+
+    /// Sets the textures `group` holds, which a command buffer took at
+    /// `usage` without entries for them, to that usage, leaving out the ones
+    /// `entered` names (the command buffer has entries for those, which the
+    /// caller sets). The first time a group is settled every texture it holds
+    /// is set; after that only the ones the tracker set since.
+    fn settle_group(
+        &mut self,
+        group: &Arc<BindGroup>,
+        usage: TextureUses,
+        entered: impl Fn(usize) -> bool,
+    ) {
+        let views = &group.used.views;
+        let position = self
+            .settled
+            .iter()
+            .position(|s| s.usage == usage && core::ptr::eq(s.group.as_ptr(), Arc::as_ptr(group)));
+        let indices: Vec<usize> = match position {
+            Some(position) => {
+                let mut changed = mem::take(&mut self.settled[position].changed);
+                changed.sort_unstable();
+                changed.dedup();
+                changed
+            }
+            None => {
+                let mut indices: Vec<usize> = views
+                    .views
+                    .iter()
+                    .map(|(view, _)| view.parent.tracker_index().as_usize())
+                    .collect();
+                indices.dedup();
+                indices
+            }
+        };
+        let mut kept = Vec::new();
+        let mut set = 0;
+        for index in indices {
+            if entered(index) {
+                // The command buffer leaves it where its own entry ends: it
+                // stays changed for the next submission taking the group.
+                kept.push(index);
+                continue;
+            }
+            for (view, _) in views.views_of(index) {
+                self.allow_index(index);
+                self.tracker_assert_in_bounds(index);
+                let provider = TextureStateProvider::Selector {
+                    selector: view.selector.clone(),
+                    state: usage,
+                };
+                unsafe {
+                    barrier(
+                        &view.parent.full_range,
+                        &self.current_state_set,
+                        index,
+                        provider.clone(),
+                        &mut self.temp,
+                        self.ordered_uses_mask,
+                    );
+                    update(
+                        &view.parent.full_range,
+                        &mut self.current_state_set,
+                        index,
+                        provider,
+                    );
+                }
+            }
+            self.note_set(index);
+            set += 1;
+        }
+        count_submitted_sets(set);
+        let position = match position {
+            Some(position) => position,
+            None => {
+                self.settled.push(SettledGroup {
+                    group: Arc::downgrade(group),
+                    usage,
+                    changed: Vec::new(),
+                });
+                self.settled.len() - 1
+            }
+        };
+        // Setting the group's own textures noted none of them for it.
+        self.settled[position].changed = kept;
     }
 
     /// Extend the vectors to let the given index be valid.
@@ -1187,6 +1440,7 @@ impl DeviceTextureTracker {
                 start_state_provider,
             )
         };
+        self.note_set(index);
 
         self.temp.drain(..)
     }
@@ -1199,8 +1453,13 @@ impl DeviceTextureTracker {
         &'a mut self,
         tracker: &'a TextureTracker,
         snatch_guard: &'b SnatchGuard<'b>,
-    ) -> impl Iterator<Item = TextureBarrier<'a, dyn hal::DynTexture>> {
+    ) -> Vec<TextureBarrier<'a, dyn hal::DynTexture>> {
+        // The groups whose settled entries are gone, and the device's own
+        // record of them with them.
+        self.settled.retain(|s| s.group.strong_count() > 0);
+        let mut set = 0;
         for index in tracker.metadata.owned_indices() {
+            set += 1;
             self.tracker_assert_in_bounds(index);
 
             let start_state_provider = TextureStateProvider::TextureSet {
@@ -1226,13 +1485,33 @@ impl DeviceTextureTracker {
                     end_state_provider,
                 );
             }
+            self.note_set(index);
         }
+        count_submitted_sets(set);
 
-        self.temp.drain(..).map(|pending| {
-            let tex = unsafe { tracker.metadata.get_resource_unchecked(pending.id as _) };
-            let tex = tex.try_raw(snatch_guard).unwrap();
-            pending.into_hal(tex)
-        })
+        let mut barriers: Vec<TextureBarrier<'a, dyn hal::DynTexture>> = self
+            .temp
+            .drain(..)
+            .map(|pending| {
+                let tex = unsafe { tracker.metadata.get_resource_unchecked(pending.id as _) };
+                let tex = tex.try_raw(snatch_guard).unwrap();
+                pending.into_hal(tex)
+            })
+            .collect();
+
+        // The textures the command buffer's groups hold with no entry of
+        // their own stand at the group's usage for all of it.
+        for (group, usage) in tracker.taken_groups() {
+            self.settle_group(group, usage, |index| tracker.metadata.contains(index));
+            let views = &group.used.views;
+            barriers.extend(self.temp.drain(..).map(|pending| {
+                let index = pending.id as usize;
+                let view = &views.views_of(index)[0].0;
+                let tex = view.parent.try_raw(snatch_guard).unwrap();
+                pending.into_hal(tex)
+            }));
+        }
+        barriers
     }
 
     /// Sets the given state for all textures in the given UsageScope.
@@ -1266,6 +1545,7 @@ impl DeviceTextureTracker {
                     start_state_provider,
                 );
             }
+            self.note_set(index);
         }
 
         self.temp.drain(..).map(|pending| {
