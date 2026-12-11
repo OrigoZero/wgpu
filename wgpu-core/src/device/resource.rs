@@ -296,6 +296,11 @@ pub struct Device {
     /// using ref-counted references for internal access.
     pub(crate) valid: AtomicBool,
 
+    /// Set by [`Device::simulate_driver_loss`]: from then on the driver calls
+    /// that report a lost device (waiting on the fence, reading it, and
+    /// submitting) answer [`hal::DeviceError::Lost`] in place of the driver.
+    driver_loss_simulated: AtomicBool,
+
     /// Closure to be called on "lose the device". This is invoked directly by
     /// device.lose or by the UserCallbacks returned from maintain when the device
     /// has been destroyed and its queues are empty.
@@ -375,6 +380,7 @@ const _: () = {
             fence,
             snatchable_lock,
             valid,
+            driver_loss_simulated,
             device_lost_closure,
             error_sink,
             trackers,
@@ -412,6 +418,7 @@ const _: () = {
         _check_bound(fence);
         _check_bound(snatchable_lock);
         _check_bound(valid);
+        _check_bound(driver_loss_simulated);
         _check_bound(device_lost_closure);
         _check_bound(error_sink);
         _check_bound(trackers);
@@ -751,6 +758,7 @@ impl Device {
                 fence: ManuallyDrop::new(fence),
                 snatchable_lock: unsafe { SnatchLock::new(rank::DEVICE_SNATCHABLE_LOCK) },
                 valid: AtomicBool::new(true),
+                driver_loss_simulated: AtomicBool::new(false),
                 device_lost_closure: Mutex::new(rank::DEVICE_LOST_CLOSURE, None),
                 error_sink: ErrorSink::new(),
                 trackers: Mutex::new(
@@ -899,6 +907,32 @@ impl Device {
     /// are many device validity checks and we want those to be cheap.
     pub fn is_valid(&self) -> bool {
         self.valid.load(Ordering::Acquire)
+    }
+
+    /// Make the driver report this device lost, as a driver does after a GPU
+    /// reset: every later wait on the device's fence, read of it and queue
+    /// submission answers [`hal::DeviceError::Lost`]. The first of them loses
+    /// the device the way a real reset does, running the device-lost
+    /// callback with [`DeviceLostReason::Unknown`].
+    ///
+    /// This is how an application exercises its recovery from a driver
+    /// reset; [`Device::destroy`] is a loss the application asks for, which
+    /// waits for the queue and reports [`DeviceLostReason::Destroyed`].
+    pub fn simulate_driver_loss(&self) {
+        api_log!("Device::simulate_driver_loss");
+        self.driver_loss_simulated.store(true, Ordering::Release);
+    }
+
+    /// `call`'s answer, or [`hal::DeviceError::Lost`] once
+    /// [`Device::simulate_driver_loss`] has run, in place of calling it.
+    pub(crate) fn driver_answer<T>(
+        &self,
+        call: impl FnOnce() -> Result<T, hal::DeviceError>,
+    ) -> Result<T, hal::DeviceError> {
+        if self.driver_loss_simulated.load(Ordering::Acquire) {
+            return Err(hal::DeviceError::Lost);
+        }
+        call()
     }
 
     /// Return `Err(DeviceError)` if `self` is not valid. Otherwise, return `Ok(())`.
@@ -1125,10 +1159,10 @@ impl Device {
                 ),
             };
 
-            let wait_result = unsafe {
+            let wait_result = self.driver_answer(|| unsafe {
                 self.raw()
                     .wait(self.fence.as_ref(), target_submission_index, wait_timeout)
-            };
+            });
 
             match wait_result {
                 Ok(succeeded) => Some(succeeded),
@@ -1143,7 +1177,8 @@ impl Device {
 
         // Get the currently finished submission index. This may be higher than the requested
         // wait, or it may be less than the requested wait if the wait failed.
-        let fence_value_result = unsafe { self.raw().get_fence_value(self.fence.as_ref()) };
+        let fence_value_result =
+            self.driver_answer(|| unsafe { self.raw().get_fence_value(self.fence.as_ref()) });
         let current_finished_submission = match fence_value_result {
             Ok(fence_value) => fence_value,
             Err(e) => {

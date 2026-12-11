@@ -2437,14 +2437,15 @@ impl Queue {
                 submit_surface_textures.push(raw);
             }
 
-            unsafe {
-                self.raw().submit(
-                    &hal_command_buffers,
-                    &submit_surface_textures,
-                    (self.device.fence.as_ref(), submit_index),
-                )
-            }
-            .map_err(|e| self.device.handle_hal_error(e))?;
+            self.device
+                .driver_answer(|| unsafe {
+                    self.raw().submit(
+                        &hal_command_buffers,
+                        &submit_surface_textures,
+                        (self.device.fence.as_ref(), submit_index),
+                    )
+                })
+                .map_err(|e| self.device.handle_hal_error(e))?;
 
             // Submissions must have strictly increasing indices, so we must hold the
             // command index guard until we have submitted, to prevent another submission
