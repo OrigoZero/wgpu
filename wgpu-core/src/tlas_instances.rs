@@ -10,7 +10,15 @@
 //! While the instances the TLAS holds are one run from index 0, instance `i`
 //! lives at position `i` of the instance buffer and a build copies the changed
 //! runs alone. A TLAS holding gaps is laid out packed, and each of its builds
-//! writes the whole buffer.
+//! writes the whole buffer, unless an instance it holds has its transform
+//! written on the device: the device writes instance `i` at position `i`, so
+//! such a TLAS keeps every instance at its index, a gap held as an instance
+//! that places nothing (all bytes zero: no structure, mask 0).
+//!
+//! An instance whose transform the device writes
+//! ([`Instance::device_transform`]) has every byte of it but its transform
+//! written by the builds: a build never writes a transform a pass on the
+//! device wrote from the transform the CPU last held.
 //!
 //! [`TlasPackage`]: crate::ray_tracing::TlasPackage
 
@@ -31,6 +39,9 @@ pub(crate) struct SubmittedBuild<'a> {
     pub uploaded: &'a [(u32, u32)],
     pub wrote_whole: bool,
     pub encode_index: u64,
+    /// How far from index 0 the instance buffer holds every instance at its
+    /// index once the build ran (0 for a buffer written packed).
+    pub held_at_indices: u32,
 }
 
 impl<'a> From<&'a TlasBuild> for SubmittedBuild<'a> {
@@ -41,6 +52,7 @@ impl<'a> From<&'a TlasBuild> for SubmittedBuild<'a> {
             uploaded: &build.uploaded,
             wrote_whole: build.wrote_whole,
             encode_index: build.encode_index,
+            held_at_indices: build.held_at_indices,
         }
     }
 }
@@ -60,16 +72,23 @@ pub(crate) struct InstanceUpload {
     pub uploaded: Vec<(u32, u32)>,
     /// Whether the build writes the whole instance buffer.
     pub whole: bool,
+    /// How many instances the build reads from the start of the buffer.
+    pub count: u32,
+    /// How far from index 0 the buffer holds every instance at its index
+    /// once these copies ran (0 for a buffer written packed).
+    pub held_at_indices: u32,
 }
 
 /// One instance a TLAS is given: the bottom-level structure it places, the
-/// bytes the backend reads for it, its intersection index, and the
-/// intersection that index has to name in a ray tracing pipeline.
+/// bytes the backend reads for it, its intersection index, the intersection
+/// that index has to name in a ray tracing pipeline, and whether a pass on
+/// the device writes its transform.
 pub(crate) struct Instance<'a, B, I> {
     pub blas: Arc<B>,
     pub bytes: &'a [u8],
     pub intersection_index: u32,
     pub intersection: I,
+    pub device_transform: bool,
 }
 
 /// The instances of one TLAS. `B` is the bottom-level structure an instance
@@ -77,6 +96,8 @@ pub(crate) struct Instance<'a, B, I> {
 #[derive(Debug)]
 pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     stride: usize,
+    /// The bytes at the start of an instance that hold its transform.
+    transform_bytes: usize,
     slots: Vec<Option<Arc<B>>>,
     /// Each held instance's intersection index and required intersection.
     intersections: Vec<Option<(u32, I)>>,
@@ -86,6 +107,10 @@ pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     intersection_types: FastHashMap<I, u32>,
     bytes: Vec<u8>,
     versions: Vec<u32>,
+    /// Per instance, whether a pass on the device writes its transform.
+    device: Vec<bool>,
+    /// How many instances held have their transform written on the device.
+    device_count: u32,
     /// The instances the instance buffer of a submitted build does not hold
     /// as they stand.
     pending: Vec<u32>,
@@ -93,6 +118,11 @@ pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     /// When set, the next build writes the whole instance buffer: the encoded
     /// build count it was asked at.
     whole_since: Option<u64>,
+    /// How far from index 0 the instance buffer of the latest submitted
+    /// build holds every instance at its index, as the CPU held each then or
+    /// as `pending` names it since: past it the buffer holds what no build
+    /// at these indices wrote.
+    held_at_indices: u32,
     active: u32,
     end: u32,
     /// The bottom-level structures the instances place, each with how many
@@ -109,7 +139,10 @@ pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
 }
 
 impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
-    pub(crate) fn new(max_instances: u32, stride: u32) -> Self {
+    /// The instances of a TLAS holding at most `max_instances`, each
+    /// `stride` bytes, the first `transform_bytes` of which hold its
+    /// transform.
+    pub(crate) fn new(max_instances: u32, stride: u32, transform_bytes: u32) -> Self {
         let max = max_instances as usize;
         let mut slots = Vec::with_capacity(max);
         slots.resize_with(max, || None);
@@ -117,15 +150,19 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         intersections.resize_with(max, || None);
         Self {
             stride: stride as usize,
+            transform_bytes: (transform_bytes as usize).min(stride as usize),
             slots,
             intersections,
             intersection_indices: BTreeMap::new(),
             intersection_types: FastHashMap::default(),
             bytes: vec![0; max * stride as usize],
             versions: vec![0; max],
+            device: vec![false; max],
+            device_count: 0,
             pending: Vec::new(),
             pending_mark: vec![false; max],
             whole_since: None,
+            held_at_indices: 0,
             active: 0,
             end: 0,
             refs: FastHashMap::default(),
@@ -138,8 +175,30 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn active(&self) -> u32 {
         self.active
+    }
+
+    /// How many instances hold a transform the device writes.
+    #[cfg(test)]
+    pub(crate) fn device_transforms(&self) -> u32 {
+        self.device_count
+    }
+
+    /// Whether the instance buffer is laid out packed: the TLAS holds a gap
+    /// and no instance whose transform the device writes.
+    fn packed(&self) -> bool {
+        self.active != self.end && self.device_count == 0
+    }
+
+    /// How many instances a build reads from the start of the buffer.
+    fn build_count(&self) -> u32 {
+        if self.packed() {
+            self.active
+        } else {
+            self.end
+        }
     }
 
     /// Hold `instance` at `index`, or nothing.
@@ -190,13 +249,24 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
             (true, false) => self.active -= 1,
             _ => {}
         }
+        let device = instance.as_ref().is_some_and(|i| i.device_transform);
+        match (self.device[i], device) {
+            (false, true) => self.device_count += 1,
+            (true, false) => self.device_count -= 1,
+            _ => {}
+        }
+        self.device[i] = device;
+        let span = i * self.stride..(i + 1) * self.stride;
         match instance {
             Some(instance) => {
-                self.bytes[i * self.stride..(i + 1) * self.stride].copy_from_slice(instance.bytes);
+                self.bytes[span].copy_from_slice(instance.bytes);
                 self.slots[i] = Some(instance.blas);
                 self.end = self.end.max(index + 1);
             }
             None => {
+                // A gap a build reads (a TLAS kept at its indices) places
+                // nothing: no structure, and a mask no ray meets.
+                self.bytes[span].fill(0);
                 while self.end > 0 && self.slots[self.end as usize - 1].is_none() {
                     self.end -= 1;
                 }
@@ -242,7 +312,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
     pub(crate) fn begin_encode(&mut self, prefer_update: bool) -> (u64, TlasShape, bool) {
         self.encode_count += 1;
         let shape = TlasShape {
-            instance_count: self.active,
+            instance_count: self.build_count(),
             structure_version: self.structure_version,
         };
         let update = prefer_update
@@ -253,14 +323,41 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         (self.encode_count, shape, update)
     }
 
+    /// Stage the instances `first..=last` at their indices: each whole, but
+    /// for an instance whose transform the device writes, every byte of it
+    /// past its transform.
+    fn stage_run(&self, first: usize, last: usize, out: &mut InstanceUpload) {
+        let stride = self.stride;
+        let mut run_start = first;
+        let flush = |from: usize, to: usize, out: &mut InstanceUpload| {
+            if from >= to {
+                return;
+            }
+            let src_start = out.bytes.len();
+            out.bytes.extend_from_slice(&self.bytes[from..to]);
+            out.copies.push(InstanceCopy {
+                src: src_start..out.bytes.len(),
+                dst: from as u64,
+            });
+        };
+        for i in first..=last {
+            if self.device[i] && self.transform_bytes > 0 {
+                flush(run_start * stride, i * stride, out);
+                flush(i * stride + self.transform_bytes, (i + 1) * stride, out);
+                run_start = i + 1;
+            }
+        }
+        flush(run_start * stride, (last + 1) * stride, out);
+    }
+
     /// What the build being encoded writes into the instance buffer.
     ///
-    /// A TLAS holding gaps is written packed, which places its instances away
-    /// from their indices, so the build after it writes the whole buffer
-    /// again.
+    /// A TLAS holding gaps, and no instance whose transform the device
+    /// writes, is written packed, which places its instances away from their
+    /// indices, so the build after it writes the whole buffer again.
     pub(crate) fn upload(&mut self) -> InstanceUpload {
         let stride = self.stride;
-        let gaps = self.active != self.end;
+        let packed = self.packed();
         let mut out = InstanceUpload {
             bytes: Vec::new(),
             copies: Vec::new(),
@@ -269,12 +366,12 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
                 .iter()
                 .map(|&slot| (slot, self.versions[slot as usize]))
                 .collect(),
-            whole: gaps || self.whole_since.is_some(),
+            whole: packed || self.whole_since.is_some(),
+            count: self.build_count(),
+            held_at_indices: if packed { 0 } else { self.end },
         };
-        if gaps {
+        if packed {
             self.whole_since = Some(self.encode_count);
-        }
-        if out.whole {
             out.bytes.reserve(self.active as usize * stride);
             for (i, slot) in self.slots[..self.end as usize].iter().enumerate() {
                 if slot.is_some() {
@@ -290,12 +387,23 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
             }
             return out;
         }
+        if out.whole {
+            if self.end > 0 {
+                self.stage_run(0, self.end as usize - 1, &mut out);
+            }
+            return out;
+        }
+        // The instances changed below what the buffer holds at its indices,
+        // and every instance past it, which the buffer holds nothing at its
+        // index for.
+        let held = self.held_at_indices.min(self.end);
         let mut changed: Vec<u32> = self
             .pending
             .iter()
             .copied()
-            .filter(|&slot| slot < self.end)
+            .filter(|&slot| slot < held)
             .collect();
+        changed.extend(held..self.end);
         changed.sort_unstable();
         let mut k = 0;
         while k < changed.len() {
@@ -306,13 +414,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
                 last += 1;
                 k += 1;
             }
-            let src_start = out.bytes.len();
-            out.bytes
-                .extend_from_slice(&self.bytes[first * stride..(last + 1) * stride]);
-            out.copies.push(InstanceCopy {
-                src: src_start..out.bytes.len(),
-                dst: (first * stride) as u64,
-            });
+            self.stage_run(first, last, &mut out);
         }
         out
     }
@@ -333,6 +435,7 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
             self.write_whole();
         } else {
             self.submitted_encode = build.encode_index;
+            self.held_at_indices = build.held_at_indices;
         }
         for &(slot, version) in build.uploaded {
             if self.versions[slot as usize] == version {
@@ -341,7 +444,11 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         }
         let marks = &self.pending_mark;
         self.pending.retain(|&slot| marks[slot as usize]);
-        if build.wrote_whole && self.whole_since.is_some_and(|since| build.encode_index > since) {
+        if build.wrote_whole
+            && self
+                .whole_since
+                .is_some_and(|since| build.encode_index > since)
+        {
             self.whole_since = None;
         }
         true
@@ -391,6 +498,7 @@ mod tests {
             bytes,
             intersection_index: 0,
             intersection: 0,
+            device_transform: false,
         })
     }
 
@@ -404,6 +512,7 @@ mod tests {
             uploaded: &upload.uploaded,
             wrote_whole: upload.whole,
             encode_index,
+            held_at_indices: upload.held_at_indices,
         }));
         (upload, update)
     }
@@ -411,7 +520,7 @@ mod tests {
     #[test]
     fn a_build_writes_only_the_instances_changed_since_the_last() {
         let blas = Arc::new(0u32);
-        let mut t = TlasInstances::<u32, u8>::new(8, 4);
+        let mut t = TlasInstances::<u32, u8>::new(8, 4, 0);
         for i in 0..6 {
             t.set(i, inst(&blas, &bytes(i as u8)));
         }
@@ -435,7 +544,7 @@ mod tests {
     fn another_structure_or_count_builds_afresh() {
         let a = Arc::new(0u32);
         let b = Arc::new(1u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         t.set(0, inst(&a, &bytes(0)));
         t.set(1, inst(&a, &bytes(1)));
         assert!(!build(&mut t, true).1, "the first build builds");
@@ -454,7 +563,7 @@ mod tests {
     fn the_dependency_set_is_shared_until_a_structure_changes() {
         let a = Arc::new(0u32);
         let b = Arc::new(1u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         t.set(0, inst(&a, &bytes(0)));
         t.set(1, inst(&b, &bytes(1)));
         let first = t.dependency_set();
@@ -472,7 +581,7 @@ mod tests {
     #[test]
     fn a_tlas_with_gaps_is_written_packed_and_whole() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         t.set(0, inst(&a, &bytes(0)));
         t.set(2, inst(&a, &bytes(2)));
         let (packed, _) = build(&mut t, true);
@@ -496,7 +605,7 @@ mod tests {
     #[test]
     fn instances_a_build_never_submitted_wrote_are_written_again() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         t.set(0, inst(&a, &bytes(0)));
         build(&mut t, true);
         t.set(0, inst(&a, &bytes(1)));
@@ -510,7 +619,7 @@ mod tests {
     #[test]
     fn an_update_over_another_shape_is_refused_at_submission() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         t.set(0, inst(&a, &bytes(0)));
         build(&mut t, true);
         let stale = TlasShape {
@@ -523,13 +632,14 @@ mod tests {
             uploaded: &[],
             wrote_whole: false,
             encode_index: 9,
+            held_at_indices: 0,
         }));
     }
 
     #[test]
     fn the_intersections_follow_the_instances_the_tlas_holds() {
         let a = Arc::new(0u32);
-        let mut t = TlasInstances::<u32, u8>::new(4, 4);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 0);
         assert_eq!(t.max_intersection_index(), None);
         let at = |index: u32, intersection: u8, bytes: &'static [u8]| {
             Some(Instance {
@@ -537,6 +647,7 @@ mod tests {
                 bytes,
                 intersection_index: index,
                 intersection,
+                device_transform: false,
             })
         };
         t.set(0, at(0, 1, &[0; 4]));
@@ -552,5 +663,137 @@ mod tests {
         t.set(2, at(1, 1, &[2; 4]));
         assert_eq!(t.max_intersection_index(), Some(1));
         assert_eq!(t.required_intersection_types().collect::<Vec<_>>(), [1]);
+    }
+
+    /// An instance of `blas` holding `bytes` whose transform the device writes.
+    fn device_inst<'a>(blas: &Arc<u32>, bytes: &'a [u8]) -> Option<Instance<'a, u32, u8>> {
+        Some(Instance {
+            blas: blas.clone(),
+            bytes,
+            intersection_index: 0,
+            intersection: 0,
+            device_transform: true,
+        })
+    }
+
+    /// The bytes each copy of `upload` writes, at the offset it writes them.
+    fn writes(upload: &InstanceUpload) -> Vec<(u64, Vec<u8>)> {
+        upload
+            .copies
+            .iter()
+            .map(|c| (c.dst, upload.bytes[c.src.clone()].to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_build_never_writes_a_transform_the_device_writes() {
+        let a = Arc::new(0u32);
+        // Four bytes an instance, the first two its transform.
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 2);
+        t.set(0, inst(&a, &[1, 1, 1, 1]));
+        t.set(1, device_inst(&a, &[2, 2, 2, 2]));
+        t.set(2, inst(&a, &[3, 3, 3, 3]));
+        let (first, _) = build(&mut t, true);
+        assert_eq!(
+            writes(&first),
+            [
+                (0, vec![1, 1, 1, 1]),
+                (6, vec![2, 2]),
+                (8, vec![3, 3, 3, 3])
+            ],
+            "every byte but the device's transform"
+        );
+
+        // Moving the device instance's transform on the CPU writes nothing of
+        // it; a change past its transform writes that alone.
+        t.set(1, device_inst(&a, &[9, 9, 2, 2]));
+        let (moved, _) = build(&mut t, true);
+        assert_eq!(writes(&moved), [(6, vec![2, 2])]);
+
+        // A whole write keeps the device's transform too.
+        t.write_whole();
+        let (whole, _) = build(&mut t, true);
+        assert!(whole.whole);
+        assert_eq!(
+            writes(&whole),
+            [
+                (0, vec![1, 1, 1, 1]),
+                (6, vec![2, 2]),
+                (8, vec![3, 3, 3, 3])
+            ]
+        );
+
+        // Handed back to the CPU, its transform is written again.
+        t.set(1, inst(&a, &[5, 5, 2, 2]));
+        let (back, _) = build(&mut t, true);
+        assert_eq!(writes(&back), [(4, vec![5, 5, 2, 2])]);
+        assert_eq!(t.device_transforms(), 0);
+    }
+
+    #[test]
+    fn a_tlas_holding_a_device_transform_keeps_its_gaps_at_their_indices() {
+        let a = Arc::new(0u32);
+        let mut t = TlasInstances::<u32, u8>::new(8, 4, 2);
+        t.set(0, device_inst(&a, &[1, 1, 1, 1]));
+        t.set(2, inst(&a, &[3, 3, 3, 3]));
+        let (first, _) = build(&mut t, true);
+        assert!(!first.whole, "not packed");
+        assert_eq!(
+            first.count, 3,
+            "the build reads the gap, which places nothing"
+        );
+        assert_eq!(
+            writes(&first),
+            [(2, vec![1, 1]), (4, vec![0, 0, 0, 0, 3, 3, 3, 3])]
+        );
+
+        // An instance leaving the middle is written as a gap where it stood.
+        t.set(1, inst(&a, &[2, 2, 2, 2]));
+        build(&mut t, true);
+        t.set(1, None);
+        let (gap, _) = build(&mut t, true);
+        assert_eq!(writes(&gap), [(4, vec![0, 0, 0, 0])]);
+
+        // The last instance leaving shortens the build; one arriving past
+        // where the buffer holds the instances at their indices has the
+        // indices before it written too, gaps included.
+        t.set(2, None);
+        let (short, _) = build(&mut t, true);
+        assert_eq!(short.count, 1);
+        assert!(short.copies.is_empty());
+        t.set(4, inst(&a, &[5, 5, 5, 5]));
+        let (grown, _) = build(&mut t, true);
+        assert_eq!(grown.count, 5);
+        assert_eq!(
+            writes(&grown),
+            [(4, vec![0; 12].into_iter().chain([5; 4]).collect())]
+        );
+    }
+
+    #[test]
+    fn a_packed_tlas_taking_a_device_transform_is_written_whole_at_its_indices() {
+        let a = Arc::new(0u32);
+        let mut t = TlasInstances::<u32, u8>::new(4, 4, 2);
+        t.set(0, inst(&a, &[1, 1, 1, 1]));
+        t.set(2, inst(&a, &[3, 3, 3, 3]));
+        let (packed, _) = build(&mut t, true);
+        assert_eq!(packed.count, 2);
+        assert_eq!(packed.held_at_indices, 0);
+
+        t.set(0, device_inst(&a, &[1, 1, 1, 1]));
+        let (laid, _) = build(&mut t, true);
+        assert!(
+            laid.whole,
+            "the packed buffer held no instance at its index"
+        );
+        assert_eq!(laid.count, 3);
+        assert_eq!(
+            writes(&laid),
+            [(2, vec![1, 1]), (4, vec![0, 0, 0, 0, 3, 3, 3, 3])]
+        );
+
+        let (after, _) = build(&mut t, true);
+        assert!(!after.whole);
+        assert!(after.copies.is_empty(), "nothing changed");
     }
 }

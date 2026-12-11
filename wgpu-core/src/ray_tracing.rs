@@ -69,6 +69,8 @@ pub enum CreateTlasError {
     DisallowedFlag(wgt::AccelerationStructureFlags),
     #[error("Limit `max_tlas_instance_count` is {0}, but the TLAS had a maximum of {1} instances")]
     TooManyInstances(u32, u32),
+    #[error("The TLAS's instance buffer could not be created")]
+    InstanceBuffer(#[from] resource::CreateBufferError),
 }
 
 impl WebGpuError for CreateTlasError {
@@ -77,6 +79,7 @@ impl WebGpuError for CreateTlasError {
             Self::Device(e) => e.webgpu_error_type(),
             Self::MissingFeatures(e) => e.webgpu_error_type(),
             Self::DisallowedFlag(..) | Self::TooManyInstances(..) => ErrorType::Validation,
+            Self::InstanceBuffer(e) => e.webgpu_error_type(),
         }
     }
 }
@@ -343,6 +346,10 @@ pub struct TlasInstance<'a, Blas = Arc<resource::Blas>> {
     pub mask: u8,
     pub intersection_index: u32,
     pub flags: wgt::TlasInstanceFlags,
+    /// Whether a pass on the device writes the instance's transform into the
+    /// TLAS's instance buffer ([`resource::Tlas::instance_buffer`]): a build
+    /// then writes every byte of the instance but its transform.
+    pub device_transform: bool,
 }
 
 /// The instances of a TLAS written since its last build, each with its index.
@@ -401,6 +408,9 @@ pub(crate) struct TlasBuild {
     pub wrote_whole: bool,
     /// Which of the TLAS's encoded builds this is.
     pub encode_index: u64,
+    /// How far from index 0 the instance buffer holds every instance at its
+    /// index once the build ran (0 for a buffer written packed).
+    pub held_at_indices: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -494,6 +504,10 @@ pub struct OwnedTlasInstance<R: ReferenceType> {
     pub mask: u8,
     pub intersection_index: u32,
     pub flags: wgt::TlasInstanceFlags,
+    /// Whether a pass on the device writes the instance's transform
+    /// ([`TlasInstance::device_transform`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub device_transform: bool,
 }
 
 pub type ArcTlasInstance = OwnedTlasInstance<ArcReferences>;

@@ -1058,9 +1058,19 @@ impl Device {
     #[must_use]
     pub fn create_tlas(&self, desc: &CreateTlasDescriptor<'_>) -> Tlas {
         let tlas = self.inner.create_tlas(desc);
+        let instance_buffer = tlas.instance_buffer().map(|(inner, stride)| {
+            (
+                Buffer {
+                    inner,
+                    map_context: MapContext::new(None, &self.buffers),
+                },
+                stride,
+            )
+        });
 
         Tlas {
             inner: tlas,
+            instance_buffer,
             instances: vec![None; desc.max_instances as usize],
             lowest_unmodified: 0,
             modified: crate::util::Mutex::new(crate::api::tlas::ModifiedInstances::with_capacity(
