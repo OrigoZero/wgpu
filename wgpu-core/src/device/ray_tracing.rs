@@ -23,6 +23,10 @@ use crate::{
 use hal::AccelerationStructureTriangleIndices;
 use wgt::{Features, AABB_GEOMETRY_MIN_STRIDE};
 
+/// The bytes at the start of a TLAS instance that hold its transform: twelve
+/// `f32`, on every backend that builds TLASes.
+const TLAS_INSTANCE_TRANSFORM_BYTES: u32 = 48;
+
 impl Device {
     /// Requires any feature that allows acceleration structures as they can be provided by multiple extensions.
     pub fn require_acceleration_structures(&self) -> Result<(), crate::device::MissingFeatures> {
@@ -337,16 +341,17 @@ impl Device {
             .raw_tlas_instance_size
             .checked_mul(desc.max_instances.max(1))
             .expect("max_tlas_instance_count should not allow excessive buffer size");
-        let (instance_buffer, _) = unsafe {
-            self.raw().create_buffer(&hal::BufferDescriptor {
-                label: hal_label(Some("(wgpu-core) instances_buffer"), self.instance_flags),
-                size: u64::from(instance_buffer_size),
-                usage: wgt::BufferUses::COPY_DST
-                    | wgt::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
-                memory_flags: hal::MemoryFlags::PREFER_COHERENT,
-            })
-        }
-        .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
+        // A buffer the device tracks, which a pass may bind to write the
+        // transforms of the instances that state theirs are written on the
+        // device.
+        let instance_buffer = self.create_buffer_inner(&resource::BufferDescriptor {
+            label: Some(alloc::borrow::Cow::Borrowed("(wgpu-core) instances_buffer")),
+            size: u64::from(instance_buffer_size),
+            usage: wgt::BufferUsages::COPY_DST
+                | wgt::BufferUsages::TLAS_INPUT
+                | wgt::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })?;
 
         Ok(Arc::new(resource::Tlas {
             state: ResourceState::Valid(resource::TlasState {
@@ -364,6 +369,7 @@ impl Device {
                 crate::tlas_instances::TlasInstances::new(
                     desc.max_instances,
                     self.alignments.raw_tlas_instance_size,
+                    TLAS_INSTANCE_TRANSFORM_BYTES,
                 ),
             ),
             rebuild_requested: core::sync::atomic::AtomicBool::new(false),

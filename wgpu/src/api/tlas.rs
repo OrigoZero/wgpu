@@ -26,6 +26,8 @@ static_assertions::assert_impl_all!(CreateTlasDescriptor<'_>: Send, Sync);
 /// [TLAS instances]: TlasInstance
 pub struct Tlas {
     pub(crate) inner: dispatch::DispatchTlas,
+    /// The buffer its builds read its instances from, with its stride.
+    pub(crate) instance_buffer: Option<(crate::Buffer, u32)>,
     pub(crate) instances: Vec<Option<TlasInstance>>,
     pub(crate) lowest_unmodified: u32,
     pub(crate) modified: Mutex<ModifiedInstances>,
@@ -78,6 +80,7 @@ impl Clone for Tlas {
         modified.mark(0..self.instances.len());
         Self {
             inner: self.inner.clone(),
+            instance_buffer: self.instance_buffer.clone(),
             instances: self.instances.clone(),
             lowest_unmodified: self.lowest_unmodified,
             modified: Mutex::new(modified),
@@ -160,6 +163,30 @@ impl Tlas {
     /// [`AccelerationStructureUpdateMode`]: crate::AccelerationStructureUpdateMode
     pub fn request_rebuild(&self) {
         self.inner.request_rebuild();
+    }
+
+    /// The buffer the TLAS's builds read its instances from, instance `i` at
+    /// byte `i * instance_stride()`, which a compute pass may bind as storage
+    /// to write the transforms of the instances whose transform is written on
+    /// the device ([`TlasInstance::device_transform`]). `None` where the
+    /// backend binds no such buffer.
+    ///
+    /// The first 48 bytes of an instance are its transform as the backend
+    /// reads it: a row-major 3x4 matrix of `f32` on Vulkan and DirectX 12, a
+    /// column-major 4x3 one on Metal. A pass writes that transform before the
+    /// build that reads it, in the same or an earlier submission; a build
+    /// writes every other byte of the instance and never its transform, and
+    /// while the TLAS holds such an instance every instance stands at its
+    /// index. A pass writes nothing else into the buffer, and nothing may
+    /// destroy it.
+    pub fn instance_buffer(&self) -> Option<&crate::Buffer> {
+        self.instance_buffer.as_ref().map(|(buffer, _)| buffer)
+    }
+
+    /// How many bytes apart [`Self::instance_buffer`] holds the instances:
+    /// 0 where it holds none.
+    pub fn instance_stride(&self) -> u32 {
+        self.instance_buffer.as_ref().map_or(0, |(_, stride)| *stride)
     }
 
     /// The device memory this TLAS takes, and the scratch memory a build and

@@ -79,6 +79,11 @@ pub struct TlasInstance {
     /// whether a ray's face culling applies to it, and whether its geometry is
     /// met as opaque. Empty for the device's defaults.
     pub flags: TlasInstanceFlags,
+    /// Whether a pass on the device writes the instance's transform into the
+    /// TLAS's instance buffer ([`Tlas::instance_buffer`](crate::Tlas::instance_buffer))
+    /// before the builds that read it. A build then writes every byte of the
+    /// instance but its transform, and `transform` is not read.
+    pub device_transform: bool,
 }
 
 impl TlasInstance {
@@ -127,6 +132,7 @@ impl TlasInstance {
             mask,
             intersection_index,
             flags: TlasInstanceFlags::empty(),
+            device_transform: false,
         }
     }
 
@@ -134,6 +140,14 @@ impl TlasInstance {
     #[must_use]
     pub fn with_flags(mut self, flags: TlasInstanceFlags) -> Self {
         self.flags = flags;
+        self
+    }
+
+    /// The same instance, its transform written on the device
+    /// ([`TlasInstance::device_transform`]) or not.
+    #[must_use]
+    pub fn with_device_transform(mut self, on_device: bool) -> Self {
+        self.device_transform = on_device;
         self
     }
 

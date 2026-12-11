@@ -1471,6 +1471,7 @@ impl Player {
             mask: instance.mask,
             intersection_index: instance.intersection_index,
             flags: instance.flags,
+            device_transform: instance.device_transform,
         }
     }
 

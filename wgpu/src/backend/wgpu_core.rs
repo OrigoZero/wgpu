@@ -2208,6 +2208,14 @@ impl dispatch::TlasInterface for CoreTlas {
     fn sizes(&self) -> wgt::AccelerationStructureSizes {
         self.wgpu_tlas.sizes()
     }
+
+    fn instance_buffer(&self) -> Option<(dispatch::DispatchBuffer, u32)> {
+        let buffer = self.wgpu_tlas.instance_buffer()?;
+        Some((
+            CoreBuffer::from_core(buffer).into(),
+            self.wgpu_tlas.instance_stride(),
+        ))
+    }
 }
 
 impl dispatch::QuerySetInterface for CoreQuerySet {
@@ -2574,6 +2582,7 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                             mask: instance.mask,
                             intersection_index: instance.intersection_index,
                             flags: instance.flags,
+                            device_transform: instance.device_transform,
                         }
                     });
                     (index, instance)

@@ -99,6 +99,7 @@ impl super::CommandEncoder {
                         uploaded: Vec::new(),
                         wrote_whole: false,
                         encode_index: 0,
+                        held_at_indices: 0,
                     });
                 }
 
@@ -326,6 +327,7 @@ pub(crate) fn build_acceleration_structures(
                             bytes: &instance_bytes,
                             intersection_index: instance.intersection_index,
                             intersection,
+                            device_transform: instance.device_transform,
                         }),
                     );
                 }
@@ -337,7 +339,7 @@ pub(crate) fn build_acceleration_structures(
         let dependencies = instances.dependency_set();
         let max_intersection_idx = instances.max_intersection_index();
         let required_intersection_types = instances.required_intersection_types().collect();
-        let instance_count = instances.active();
+        let instance_count = upload.count;
         drop(instances);
 
         for blas in dependencies.iter() {
@@ -376,14 +378,29 @@ pub(crate) fn build_acceleration_structures(
             uploaded: upload.uploaded,
             wrote_whole: upload.whole,
             encode_index,
+            held_at_indices: upload.held_at_indices,
         });
+
+        // What the build reads of the instance buffer and the copies do not
+        // write (a fresh buffer's gaps) reads as zeros, which place nothing.
+        {
+            let instance_buffer = &tlas.state()?.instance_buffer;
+            let read = u64::from(instance_count) * u64::from(tlas.instance_stride());
+            state.buffer_memory_init_actions.extend(
+                instance_buffer.initialization_status.read().create_action(
+                    instance_buffer,
+                    0..read,
+                    MemoryInitKind::NeedsInitializedMemory,
+                ),
+            );
+        }
 
         tlas_storage.push(TlasStore {
             internal: UnsafeTlasStore {
                 tlas: tlas.clone(),
                 entries: hal::AccelerationStructureEntries::Instances(
                     hal::AccelerationStructureInstances {
-                        buffer: Some(tlas.state()?.instance_buffer.as_ref()),
+                        buffer: Some(tlas.state()?.instance_buffer.try_raw(state.snatch_guard)?),
                         offset: 0,
                         count: instance_count,
                     },
@@ -497,6 +514,10 @@ pub(crate) fn build_acceleration_structures(
             }
         }
 
+        // The instance buffer is tracked like any other buffer (a pass may
+        // write the transforms of the instances the device places), so its
+        // states follow the tracker: the copies write it, then the build
+        // reads it.
         let mut instance_buffer_barriers = Vec::new();
         for &TlasStore {
             internal: UnsafeTlasStore { ref tlas, .. },
@@ -513,33 +534,36 @@ pub(crate) fn build_acceleration_structures(
                     })
                 })
                 .collect();
-            if regions.is_empty() {
-                continue;
+            let instance_buffer = &tlas.state()?.instance_buffer;
+            let instance_raw = instance_buffer.try_raw(state.snatch_guard)?;
+            if !regions.is_empty() {
+                let pending = state
+                    .tracker
+                    .buffers
+                    .set_single(instance_buffer, BufferUses::COPY_DST);
+                unsafe {
+                    if let Some(barrier) = pending
+                        .map(|pending| pending.into_hal(instance_buffer, state.snatch_guard))
+                    {
+                        state.raw_encoder.transition_buffers(&[barrier]);
+                    }
+                    state.raw_encoder.copy_buffer_to_buffer(
+                        staging_buffer.as_ref().unwrap().raw(),
+                        instance_raw,
+                        &regions,
+                    );
+                }
             }
-            let tlas_state = tlas.state()?;
-            instance_buffer_barriers.push(hal::BufferBarrier::<dyn hal::DynBuffer> {
-                buffer: tlas_state.instance_buffer.as_ref(),
-                usage: hal::StateTransition {
-                    from: BufferUses::COPY_DST,
-                    to: BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
-                },
-            });
-            unsafe {
-                raw_encoder.transition_buffers(&[hal::BufferBarrier::<dyn hal::DynBuffer> {
-                    buffer: tlas_state.instance_buffer.as_ref(),
-                    usage: hal::StateTransition {
-                        from: BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
-                        to: BufferUses::COPY_DST,
-                    },
-                }]);
-                raw_encoder.copy_buffer_to_buffer(
-                    staging_buffer.as_ref().unwrap().raw(),
-                    tlas_state.instance_buffer.as_ref(),
-                    &regions,
-                );
-            }
+            let pending = state.tracker.buffers.set_single(
+                instance_buffer,
+                BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+            );
+            instance_buffer_barriers.extend(
+                pending.map(|pending| pending.into_hal(instance_buffer, state.snatch_guard)),
+            );
         }
 
+        let raw_encoder = &mut state.raw_encoder;
         unsafe {
             raw_encoder.transition_buffers(&instance_buffer_barriers);
 

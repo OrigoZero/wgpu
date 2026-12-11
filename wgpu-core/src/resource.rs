@@ -3961,7 +3961,11 @@ pub(crate) struct TlasIntersectionType {
 #[derive(Debug)]
 pub(crate) struct TlasState {
     pub(crate) raw: Snatchable<Box<dyn hal::DynAccelerationStructure>>,
-    pub(crate) instance_buffer: Box<dyn hal::DynBuffer>,
+    /// The instances a build reads, one [`Tlas::instance_stride`] apart: a
+    /// buffer the device tracks like any other, which a pass may bind to
+    /// write the transforms of the instances that state theirs are written
+    /// on the device.
+    pub(crate) instance_buffer: Arc<Buffer>,
 }
 
 #[derive(Debug)]
@@ -4009,7 +4013,8 @@ impl Drop for Tlas {
         if let Some(structure) = state.raw.take() {
             unsafe { self.device.raw().destroy_acceleration_structure(structure) };
         }
-        unsafe { self.device.raw().destroy_buffer(state.instance_buffer) };
+        // The instance buffer goes with its last holder.
+        drop(state.instance_buffer);
     }
 }
 
@@ -4022,6 +4027,26 @@ impl Tlas {
             build_scratch_size: self.size_info.build_scratch_size,
             update_scratch_size: self.size_info.update_scratch_size,
         }
+    }
+
+    /// The buffer the TLAS's builds read its instances from, instance `i` at
+    /// byte `i * instance_stride()`: `None` for an invalid TLAS.
+    ///
+    /// The first 48 bytes of an instance are its transform, as the backend
+    /// reads it: a row-major 3x4 matrix of `f32` on Vulkan and DirectX 12, a
+    /// column-major 4x3 one on Metal. A pass may write the transform of an
+    /// instance that states its transform is written on the device
+    /// (`TlasInstance::device_transform`) before the build that reads it; a
+    /// build writes every other byte of such an instance and never its
+    /// transform, and keeps every instance at its index while the TLAS holds
+    /// one. Nothing else may be written into the buffer.
+    pub fn instance_buffer(&self) -> Option<Arc<Buffer>> {
+        self.state().ok().map(|state| state.instance_buffer.clone())
+    }
+
+    /// How many bytes apart the instance buffer holds the instances.
+    pub fn instance_stride(&self) -> u32 {
+        self.device.alignments.raw_tlas_instance_size
     }
 
     /// Make the next build of the TLAS build it from its instances, whatever
@@ -4066,7 +4091,7 @@ impl Tlas {
             ),
             instances: Mutex::new(
                 rank::TLAS_INSTANCES,
-                crate::tlas_instances::TlasInstances::new(0, 0),
+                crate::tlas_instances::TlasInstances::new(0, 0, 0),
             ),
             rebuild_requested: core::sync::atomic::AtomicBool::new(false),
         })
