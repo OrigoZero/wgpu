@@ -377,6 +377,11 @@ pub trait BlasInterface: CommonTraits {
 pub trait TlasInterface: CommonTraits {
     fn request_rebuild(&self);
     fn sizes(&self) -> crate::AccelerationStructureSizes;
+    /// The buffer the TLAS's builds read its instances from, and how many
+    /// bytes apart it holds them: `None` where the backend binds none.
+    fn instance_buffer(&self) -> Option<(DispatchBuffer, u32)> {
+        None
+    }
 }
 pub trait QuerySetInterface: CommonTraits {
     fn destroy(&self);
