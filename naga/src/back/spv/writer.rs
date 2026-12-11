@@ -1620,6 +1620,7 @@ impl Writer {
                 iface,
                 local_invocation_index_var_id,
                 ir_module,
+                ir_function,
                 &mut ep_context,
             )?;
         }
@@ -1923,7 +1924,13 @@ impl Writer {
             ..
         }) = function.entry_point_context
         {
-            self.write_mesh_shader_wrapper(mesh_state, function_id)
+            if mesh_state.direct().is_some() {
+                // The entry point set its output counts and wrote its outputs
+                // itself: it is the stage's function, with nothing to copy.
+                Ok(function_id)
+            } else {
+                self.write_mesh_shader_wrapper(mesh_state, function_id)
+            }
         } else if let Some(EntryPointContext {
             task_payload_variable_id: Some(tp),
             ..

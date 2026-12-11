@@ -129,6 +129,9 @@ pub struct SpirvOutParameters {
     pub ray_query_initialization_tracking: bool,
     pub use_storage_input_output_16: bool,
     pub emit_int_div_checks: bool,
+    /// Whether workgroup memory is zero-initialized (as a polyfill); false
+    /// writes no initialization.
+    pub zero_initialize_workgroup_memory: bool,
 }
 impl Default for SpirvOutParameters {
     fn default() -> Self {
@@ -143,6 +146,7 @@ impl Default for SpirvOutParameters {
             ray_query_initialization_tracking: true,
             use_storage_input_output_16: true,
             emit_int_div_checks: true,
+            zero_initialize_workgroup_memory: true,
             binding_map: naga::back::spv::BindingMap::default(),
         }
     }
@@ -173,7 +177,11 @@ impl SpirvOutParameters {
             bounds_check_policies: shared_info.bounds_checks_policies,
             fake_missing_bindings: true,
             binding_map: self.binding_map.clone(),
-            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+            zero_initialize_workgroup_memory: if self.zero_initialize_workgroup_memory {
+                spv::ZeroInitializeWorkgroupMemoryMode::Polyfill
+            } else {
+                spv::ZeroInitializeWorkgroupMemoryMode::None
+            },
             force_loop_bounding: true,
             ray_query_initialization_tracking: true,
             debug_info,
