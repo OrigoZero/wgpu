@@ -1,0 +1,8 @@
+capabilities = "MESH_SHADER"
+targets = "SPIRV"
+
+[spv]
+version = [1, 4]
+capabilities = ["MeshShadingEXT"]
+adjust_coordinate_space = true
+zero_initialize_workgroup_memory = false

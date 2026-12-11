@@ -48,6 +48,38 @@ pub struct MeshReturnInfo {
     primitive_info: PerOutputTypeMeshReturnInfo,
     /// Array variable for the primitive indices builtin
     primitive_indices: Option<Word>,
+    /// How the entry point writes its outputs where they go, when it does
+    /// (`mesh_direct`): its writes are not staged, and no copy follows them.
+    direct: Option<DirectOutputs>,
+}
+
+/// A mesh entry point writing its outputs directly (`mesh_direct`): its plan,
+/// its output variable, and the workgroup variables its two counts are held in
+/// until the stage's output counts are set from them.
+#[derive(Debug)]
+pub struct DirectOutputs {
+    pub(super) plan: super::mesh_direct::DirectPlan,
+    pub(super) output: Handle<crate::GlobalVariable>,
+    vertex_count_var: Word,
+    primitive_count_var: Word,
+}
+
+impl MeshReturnInfo {
+    /// How the entry point writes its outputs directly, if it does.
+    pub(super) const fn direct(&self) -> Option<&DirectOutputs> {
+        self.direct.as_ref()
+    }
+}
+
+/// Where a direct write to the output variable goes: the variable, the
+/// indices into it after the element index (if any), the pointer type, and
+/// whether the stored value is a vertex position whose `y` the writer flips.
+pub(super) struct DirectAccess {
+    pub root: Word,
+    pub element: bool,
+    pub member_index: Option<Word>,
+    pub pointer_type: Word,
+    pub flip_y: bool,
 }
 
 impl super::Writer {
@@ -74,6 +106,7 @@ impl super::Writer {
         iface: &mut FunctionInterface,
         local_invocation_index_var_id: Option<Word>,
         ir_module: &crate::Module,
+        ir_function: &crate::Function,
         ep_context: &mut EntryPointContext,
     ) -> Result<(), Error> {
         let Some(ref mesh_info) = iface.mesh_info else {
@@ -159,6 +192,7 @@ impl super::Writer {
                 builtin_block: None,
             },
             primitive_indices: None,
+            direct: None,
         };
         let vert_array_size_id =
             self.get_constant_scalar(crate::Literal::U32(mesh_info.max_vertices));
@@ -384,10 +418,92 @@ impl super::Writer {
             }
         }
 
+        if let Some(plan) = super::mesh_direct::plan(ir_module, ir_function, mesh_info, self.zero_initialize_workgroup_memory) {
+            let u32_type_id = self.get_u32_type_id();
+            let pointer_type_id = self.get_pointer_type_id(u32_type_id, spirv::StorageClass::Workgroup);
+            let mut count_var = |name: &str| {
+                let id = self.id_gen.next();
+                Instruction::variable(pointer_type_id, id, spirv::StorageClass::Workgroup, None)
+                    .to_words(&mut self.logical_layout.declarations);
+                if self.flags.contains(WriterFlags::DEBUG) {
+                    self.debugs.push(Instruction::name(id, name));
+                }
+                if self.physical_layout.version >= 0x10400 {
+                    iface.varying_ids.push(id);
+                }
+                id
+            };
+            let vertex_count_var = count_var("naga_mesh_vertex_count");
+            let primitive_count_var = count_var("naga_mesh_primitive_count");
+            mesh_return_info.direct = Some(DirectOutputs { plan, output: mesh_info.output_variable, vertex_count_var, primitive_count_var });
+        }
+
         // Store this where it can be read later during function write
         ep_context.mesh_state = Some(mesh_return_info);
 
         Ok(())
+    }
+
+    /// Where a direct write to `place` in a direct-writing entry point's
+    /// output variable goes ([`DirectOutputs`]).
+    pub(super) fn direct_mesh_output_access(&mut self, return_info: &MeshReturnInfo, place: super::mesh_direct::OutputPlace) -> DirectAccess {
+        use super::mesh_direct::OutputPlace;
+        let direct = return_info.direct.as_ref().expect("a direct-writing entry point");
+        match place {
+            OutputPlace::Count(member) => DirectAccess {
+                root: if member == direct.plan.vertex_count { direct.vertex_count_var } else { direct.primitive_count_var },
+                element: false,
+                member_index: None,
+                pointer_type: {
+                    let u32_type_id = self.get_u32_type_id();
+                    self.get_pointer_type_id(u32_type_id, spirv::StorageClass::Workgroup)
+                },
+                flip_y: false,
+            },
+            OutputPlace::Field { primitive, field } => {
+                let info = if primitive { &return_info.primitive_info } else { &return_info.vertex_info };
+                let member = &info.struct_members[field as usize];
+                let before = &info.struct_members[..field as usize];
+                let is_index = |b: &crate::Binding| {
+                    matches!(b, crate::Binding::BuiltIn(crate::BuiltIn::PointIndex | crate::BuiltIn::LineIndices | crate::BuiltIn::TriangleIndices))
+                };
+                let (root, member_index, flip_y) = match member.binding {
+                    ref b if is_index(b) => (return_info.primitive_indices.expect("the primitive indices output"), None, false),
+                    crate::Binding::BuiltIn(bi) => {
+                        let index = before.iter().filter(|m| matches!(m.binding, crate::Binding::BuiltIn(_)) && !is_index(&m.binding)).count() as u32;
+                        let flip = matches!(bi, crate::BuiltIn::Position { .. }) && self.flags.contains(WriterFlags::ADJUST_COORDINATE_SPACE);
+                        (info.builtin_block.expect("the builtin outputs"), Some(self.get_constant_scalar(crate::Literal::U32(index))), flip)
+                    }
+                    crate::Binding::Location { .. } => {
+                        let index = before.iter().filter(|m| matches!(m.binding, crate::Binding::Location { .. })).count();
+                        (info.bindings[index], None, false)
+                    }
+                };
+                DirectAccess { root, element: true, member_index, pointer_type: self.get_pointer_type_id(member.ty_id, spirv::StorageClass::Output), flip_y }
+            }
+        }
+    }
+
+    /// Set a direct-writing entry point's output counts from the workgroup
+    /// variables its count stores wrote, after a workgroup barrier that
+    /// makes those stores visible, each held to its array's length.
+    pub(super) fn write_direct_mesh_counts(&mut self, return_info: &MeshReturnInfo, block: &mut Block) {
+        let direct = return_info.direct.as_ref().expect("a direct-writing entry point");
+        self.write_control_barrier(crate::Barrier::WORK_GROUP, &mut block.body);
+        let u32_id = self.get_u32_type_id();
+        let mut count = |var: Word, max: Word| {
+            let loaded = self.id_gen.next();
+            block.body.push(Instruction::load(u32_id, loaded, var, None));
+            let held = self.id_gen.next();
+            block.body.push(Instruction::ext_inst_gl_op(self.gl450_ext_inst_id, spirv::GlslStd450Op::UMin, u32_id, held, &[loaded, max]));
+            held
+        };
+        let vertices = count(direct.vertex_count_var, return_info.vertex_info.max_length_constant);
+        let primitives = count(direct.primitive_count_var, return_info.primitive_info.max_length_constant);
+        let mut ins = Instruction::new(spirv::Op::SetMeshOutputsEXT);
+        ins.add_operand(vertices);
+        ins.add_operand(primitives);
+        block.body.push(ins);
     }
 
     pub(super) fn write_entry_point_task_return(

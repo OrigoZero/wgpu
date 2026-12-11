@@ -2592,6 +2592,55 @@ impl BlockContext<'_> {
         })
     }
 
+    /// Where a direct-writing mesh entry point's store through `pointer`,
+    /// rooted at global `global`, goes, if this function is such an entry
+    /// point and `global` its output variable (`mesh_direct`).
+    fn direct_mesh_output(&mut self, global: Handle<crate::GlobalVariable>, pointer: Handle<crate::Expression>) -> Option<super::mesh_shader::DirectAccess> {
+        let return_info = self.function.entry_point_context.as_ref()?.mesh_state.as_ref()?;
+        let direct = return_info.direct()?;
+        if direct.output != global {
+            return None;
+        }
+        let place = super::mesh_direct::place_of(self.ir_function, &direct.plan, direct.output, pointer)?
+            .expect("a direct-writing entry point's every access is a count or a vertex or primitive member");
+        Some(self.writer.direct_mesh_output_access(return_info, place))
+    }
+
+    /// [`Self::direct_mesh_output`] for `pointer`, whatever it is rooted at.
+    fn direct_mesh_output_root(&mut self, pointer: Handle<crate::Expression>) -> Option<super::mesh_shader::DirectAccess> {
+        let mut at = pointer;
+        loop {
+            match self.ir_function.expressions[at] {
+                crate::Expression::Access { base, .. } | crate::Expression::AccessIndex { base, .. } => at = base,
+                crate::Expression::GlobalVariable(global) => return self.direct_mesh_output(global, pointer),
+                _ => return None,
+            }
+        }
+    }
+
+    /// `value`, a vector of `type_id`, with its `y` negated.
+    fn write_flipped_y(&mut self, block: &mut Block, type_id: Word, value: Word) -> Word {
+        let f32_id = self.writer.get_f32_type_id();
+        let y = self.gen_id();
+        block.body.push(Instruction::composite_extract(f32_id, y, value, &[1]));
+        let negated = self.gen_id();
+        block.body.push(Instruction::unary(spirv::Op::FNegate, f32_id, negated, y));
+        let flipped = self.gen_id();
+        block.body.push(Instruction::composite_insert(type_id, flipped, negated, value, &[1]));
+        flipped
+    }
+
+    /// Before top-level statement `index` of a direct-writing mesh entry
+    /// point's body, where its plan sets them, set its output counts.
+    fn write_direct_mesh_counts_before(&mut self, index: usize, block: &mut Block) {
+        let Some(return_info) = self.function.entry_point_context.as_ref().and_then(|c| c.mesh_state.as_ref()) else {
+            return;
+        };
+        if return_info.direct().is_some_and(|d| d.plan.set_counts_before == index) {
+            self.writer.write_direct_mesh_counts(return_info, block);
+        }
+    }
+
     /// Build an `OpAccessChain` instruction.
     ///
     /// Emit any needed bounds-checking expressions to `block`.
@@ -2608,7 +2657,9 @@ impl BlockContext<'_> {
         block: &mut Block,
         type_adjustment: AccessTypeAdjustment,
     ) -> Result<ExpressionPointer, Error> {
-        let result_type_id = {
+        let pointer_handle = expr_handle;
+        let mut root_global = None;
+        let mut result_type_id = {
             let resolution = &self.fun_info[expr_handle].ty;
             match type_adjustment {
                 AccessTypeAdjustment::None => self.writer.get_expression_type_id(resolution),
@@ -2737,6 +2788,7 @@ impl BlockContext<'_> {
                     base
                 }
                 crate::Expression::GlobalVariable(handle) => {
+                    root_global = Some(handle);
                     let gv = &self.writer.global_variables[handle];
                     break gv.access_id;
                 }
@@ -2750,6 +2802,25 @@ impl BlockContext<'_> {
                 ref other => unimplemented!("Unexpected pointer expression {:?}", other),
             }
         };
+        // A direct-writing mesh entry point's output variable is never
+        // accessed: a store to a count goes to the count's workgroup
+        // variable, and one to a vertex or primitive member to that member's
+        // output, at the same element.
+        let mut root_id = root_id;
+        if let Some(access) = root_global.and_then(|global| self.direct_mesh_output(global, pointer_handle)) {
+            // `temp_list` holds the indices from the tip back to the root:
+            // the member, then the element, then the output variable's member.
+            let element = self.temp_list.get(1).copied();
+            self.temp_list.clear();
+            if let Some(index) = access.member_index {
+                self.temp_list.push(index);
+            }
+            if access.element {
+                self.temp_list.push(element.expect("a vertex or primitive member's element index"));
+            }
+            root_id = access.root;
+            result_type_id = access.pointer_type;
+        }
 
         let (pointer_id, expr_pointer) = if self.temp_list.is_empty() {
             (
@@ -3646,7 +3717,11 @@ impl BlockContext<'_> {
         debug_info: Option<&DebugInfoInner>,
     ) -> Result<BlockExitDisposition, Error> {
         let mut block = Block::new(label_id);
-        for (statement, span) in naga_block.span_iter() {
+        let top_level = core::ptr::eq(naga_block, &self.ir_function.body);
+        for (index, (statement, span)) in naga_block.span_iter().enumerate() {
+            if top_level {
+                self.write_direct_mesh_counts_before(index, &mut block);
+            }
             if let (Some(debug_info), false) = (
                 debug_info,
                 matches!(
@@ -3988,12 +4063,18 @@ impl BlockContext<'_> {
                                 .variable_type_id(value_type_id, map_storage_class(space)),
                             _ => value_type_id,
                         };
-                    let value_id = self.writer.write_layout_conversion(
+                    let mut value_id = self.writer.write_layout_conversion(
                         &mut block.body,
                         self.cached[value],
                         value_type_id,
                         held_type_id,
                     );
+                    if let Some(true) = self.direct_mesh_output_root(pointer).map(|access| access.flip_y) {
+                        // A vertex position written to the stage's output
+                        // directly takes the coordinate flip the copy of a
+                        // staged output applies.
+                        value_id = self.write_flipped_y(&mut block, value_type_id, value_id);
+                    }
                     match self.write_access_chain(
                         pointer,
                         &mut block,

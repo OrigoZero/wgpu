@@ -104,6 +104,7 @@ mod image;
 mod index;
 mod instructions;
 mod layout;
+mod mesh_direct;
 mod mesh_shader;
 mod ray;
 mod reclaimable;
