@@ -70,7 +70,7 @@ pub enum CreateTlasError {
     #[error("Limit `max_tlas_instance_count` is {0}, but the TLAS had a maximum of {1} instances")]
     TooManyInstances(u32, u32),
     #[error("The TLAS's instance buffer could not be created")]
-    InstanceBuffer(#[from] crate::resource::CreateBufferError),
+    InstanceBuffer(#[from] resource::CreateBufferError),
 }
 
 impl WebGpuError for CreateTlasError {
