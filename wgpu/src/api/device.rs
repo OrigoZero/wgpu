@@ -107,6 +107,9 @@ impl Device {
     /// could submit new work at any time.)
     ///
     /// On the WebGPU backend, a call with [`PollType::Poll`] is a no-op since `Device`s are automatically polled. A call with [`PollType::Wait`] is not supported (always returns [`crate::PollError::CantWait`]).
+    ///
+    /// A device the driver reports lost answers [`crate::PollError::DeviceLost`],
+    /// after the [device lost callback](Device::set_device_lost_callback) has run.
     pub fn poll(&self, poll_type: PollType) -> Result<crate::PollStatus, crate::PollError> {
         self.inner.poll(poll_type.map_index(|s| s.index))
     }
