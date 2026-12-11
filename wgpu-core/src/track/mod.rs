@@ -128,6 +128,7 @@ pub(crate) use texture::{
     DeviceTextureTracker, TextureTracker, TextureTrackerSetSingle, TextureUsageScope,
     TextureViewBindGroupState,
 };
+pub use texture::{LAZY_GROUP_TAKES, SUBMITTED_TEXTURE_SETS};
 use wgt::{
     error::{ErrorType, WebGpuError},
     strict_assert_ne,
