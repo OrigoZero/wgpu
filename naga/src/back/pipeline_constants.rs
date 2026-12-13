@@ -441,26 +441,38 @@ fn process_function(
     let mut emitter = Emitter::default();
     let mut block = Block::new();
 
-    let mut evaluator = ConstantEvaluator::for_wgsl_function(
-        module,
-        &mut function.expressions,
-        &mut local_expression_kind_tracker,
-        layouter,
-        &mut emitter,
-        &mut block,
-        false,
-    );
+    // Where the expressions appended for each original expression end in the
+    // new arena (exclusive). Evaluating an expression can append several new
+    // ones, or none at all when it folds to an expression already in the arena
+    // (an `AccessIndex` of a constant vector folds to the literal the vector
+    // was composed from). An `Emit` covering a run of original expressions
+    // therefore covers everything appended while that run was evaluated, which
+    // is not always the range between the new handles of its first and last
+    // expression: that range is empty or reversed when the last one folded to
+    // an earlier expression.
+    let mut appended_end = Vec::with_capacity(expressions.len());
 
     for (old_h, mut expr, span) in expressions.drain() {
         if let Expression::Override(h) = expr {
             expr = Expression::Constant(override_map[h]);
         }
         adjust_expr(&adjusted_local_expressions, &mut expr);
+        let mut evaluator = ConstantEvaluator::for_wgsl_function(
+            module,
+            &mut function.expressions,
+            &mut local_expression_kind_tracker,
+            layouter,
+            &mut emitter,
+            &mut block,
+            false,
+        );
         let h = evaluator.try_eval_and_append(expr, span)?;
         adjusted_local_expressions.insert(old_h, h);
+        appended_end.push(function.expressions.len() as u32);
     }
 
     adjust_block(&adjusted_local_expressions, &mut function.body);
+    remap_emits_in_block(&appended_end, &function.expressions, &mut function.body);
 
     filter_emits_in_block(&mut function.body, &function.expressions);
 
@@ -719,6 +731,61 @@ fn adjust_expr(new_pos: &HandleVec<Expression, Handle<Expression>>, expr: &mut E
     }
 }
 
+/// Rewrite every [`Emit`] in `block` (and the blocks it holds) from a range of
+/// original expressions to the range of `expressions`, the new arena, holding
+/// everything appended while those expressions were evaluated.
+/// `appended_end[h]` is the length of the new arena once the original
+/// expression `h` was evaluated, so the run `first..=last` appended
+/// `appended_end[first - 1]..appended_end[last]` (from the arena's start for
+/// the first expression).
+///
+/// [`adjust_stmt`] leaves the `Emit`s alone, so this runs alongside it.
+///
+/// [`Emit`]: Statement::Emit
+fn remap_emits_in_block(appended_end: &[u32], expressions: &Arena<Expression>, block: &mut Block) {
+    for stmt in block.iter_mut() {
+        match *stmt {
+            Statement::Emit(ref mut range) => {
+                let old = range.index_range();
+                if old.start >= old.end {
+                    continue;
+                }
+                let start = match old.start {
+                    0 => 0,
+                    first => appended_end[first as usize - 1],
+                };
+                let end = appended_end[old.end as usize - 1].max(start);
+                *range = Range::from_index_range(start..end, expressions);
+            }
+            Statement::Block(ref mut inner) => {
+                remap_emits_in_block(appended_end, expressions, inner)
+            }
+            Statement::If {
+                ref mut accept,
+                ref mut reject,
+                ..
+            } => {
+                remap_emits_in_block(appended_end, expressions, accept);
+                remap_emits_in_block(appended_end, expressions, reject);
+            }
+            Statement::Switch { ref mut cases, .. } => {
+                for case in cases.iter_mut() {
+                    remap_emits_in_block(appended_end, expressions, &mut case.body);
+                }
+            }
+            Statement::Loop {
+                ref mut body,
+                ref mut continuing,
+                ..
+            } => {
+                remap_emits_in_block(appended_end, expressions, body);
+                remap_emits_in_block(appended_end, expressions, continuing);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Replace every expression handle in `block` with its counterpart
 /// given by `new_pos`.
 fn adjust_block(new_pos: &HandleVec<Expression, Handle<Expression>>, block: &mut Block) {
@@ -748,13 +815,10 @@ fn adjust_stmt(new_pos: &HandleVec<Expression, Handle<Expression>>, stmt: &mut S
         *expr = new_pos[*expr];
     };
     match *stmt {
-        Statement::Emit(ref mut range) => {
-            if let Some((mut first, mut last)) = range.first_and_last() {
-                adjust(&mut first);
-                adjust(&mut last);
-                *range = Range::new_from_bounds(first, last);
-            }
-        }
+        // `remap_emits_in_block` maps an `Emit` over everything its run of
+        // expressions appended, which the new handles of its ends alone do not
+        // bound.
+        Statement::Emit(_) => {}
         Statement::Block(ref mut block) => {
             adjust_block(new_pos, block);
         }

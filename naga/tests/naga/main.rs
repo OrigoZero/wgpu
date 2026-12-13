@@ -1,4 +1,5 @@
 mod example_wgsl;
+mod override_emits;
 mod snapshots;
 mod spirv_capabilities;
 mod spirv_debug_info;
