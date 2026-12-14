@@ -186,13 +186,15 @@ impl Allocator {
     }
 
     pub(crate) fn generate_report(&self) -> wgt::AllocatorReport {
-        let mut upstream = self.inner.lock().generate_report();
+        // The lock is held for the report alone, which shares each
+        // allocation's name; the names' text is copied once it is let go.
+        let upstream = self.inner.lock().generate_report();
 
         let allocations = upstream
             .allocations
-            .iter_mut()
+            .iter()
             .map(|alloc| wgt::AllocationReport {
-                name: core::mem::take(&mut alloc.name),
+                name: (&*alloc.name).into(),
                 offset: alloc.offset,
                 size: alloc.size,
             })
