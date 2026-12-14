@@ -102,6 +102,8 @@ impl MemoryAllocators {
         let mut total_reserved_bytes = 0;
 
         for allocator in [&self.general, &self.transient] {
+            // The lock is held for the report alone, which shares each
+            // allocation's name; the names' text is copied once it is let go.
             let report = allocator.lock().generate_report();
 
             // Each block's range indexes into its own report's allocation list.
@@ -111,7 +113,7 @@ impl MemoryAllocators {
                     .allocations
                     .into_iter()
                     .map(|alloc| wgt::AllocationReport {
-                        name: alloc.name,
+                        name: (&*alloc.name).into(),
                         offset: alloc.offset,
                         size: alloc.size,
                     }),
