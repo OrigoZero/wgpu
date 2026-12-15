@@ -1712,7 +1712,7 @@ dependencies = [
 [[package]]
 name = "gpu-allocator"
 version = "0.28.0"
-source = "git+https://github.com/OrigoZero/gpu-allocator?rev=cd409a4f110ce8494f577f03def282b5cf808be0#cd409a4f110ce8494f577f03def282b5cf808be0"
+source = "git+https://github.com/OrigoZero/gpu-allocator?rev=79905f2c6325cdd12edcb2a85df2e171b23c9e5a#cd409a4f110ce8494f577f03def282b5cf808be0"
 dependencies = [
  "ash",
  "hashbrown 0.16.1",

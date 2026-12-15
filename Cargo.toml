@@ -350,7 +350,7 @@ wgpu = { path = "./wgpu" }
 # gpu-allocator from OrigoZero/gpu-allocator, branch `zero`: wgpu-hal's Vulkan
 # backend checks a heap's budget against the memory type the allocator takes
 # (`gpu_allocator::vulkan::find_memory_type_index`).
-gpu-allocator = { git = "https://github.com/OrigoZero/gpu-allocator", rev = "cd409a4f110ce8494f577f03def282b5cf808be0" }
+gpu-allocator = { git = "https://github.com/OrigoZero/gpu-allocator", rev = "79905f2c6325cdd12edcb2a85df2e171b23c9e5a" }
 
 [profile.release]
 lto = "thin"
