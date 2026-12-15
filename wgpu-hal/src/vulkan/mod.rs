@@ -975,6 +975,19 @@ impl Buffer {
     pub unsafe fn raw_handle(&self) -> vk::Buffer {
         self.raw
     }
+
+    /// The property flags of the memory type the buffer's memory was
+    /// allocated from, for a buffer whose memory wgpu-hal allocated; `None`
+    /// for a buffer made from a raw handle or bound to memory made elsewhere.
+    pub fn memory_properties(&self) -> Option<vk::MemoryPropertyFlags> {
+        let BufferOwnership::Managed(ref backing) = self.ownership else {
+            return None;
+        };
+        match *backing.lock() {
+            BufferMemoryBacking::Managed(ref allocation) => Some(allocation.memory_properties()),
+            BufferMemoryBacking::VulkanMemory { .. } => None,
+        }
+    }
 }
 
 impl crate::DynBuffer for Buffer {}
