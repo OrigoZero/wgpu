@@ -199,6 +199,16 @@ impl Frontend {
         options: &Options,
         source: &str,
     ) -> core::result::Result<Module, ParseErrors> {
+        crate::build_observer::observed(crate::build_observer::Build::Parsing, || {
+            self.parse_unobserved(options, source)
+        })
+    }
+
+    fn parse_unobserved(
+        &mut self,
+        options: &Options,
+        source: &str,
+    ) -> core::result::Result<Module, ParseErrors> {
         self.reset(options.stage);
 
         let lexer = lex::Lexer::new(source, &options.defines);

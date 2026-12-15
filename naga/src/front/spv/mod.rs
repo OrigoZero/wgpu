@@ -1704,7 +1704,13 @@ impl<I: Iterator<Item = u32>> Frontend<I> {
         Ok(())
     }
 
-    pub fn parse(mut self) -> Result<crate::Module, Error> {
+    pub fn parse(self) -> Result<crate::Module, Error> {
+        crate::build_observer::observed(crate::build_observer::Build::Parsing, || {
+            self.parse_unobserved()
+        })
+    }
+
+    fn parse_unobserved(mut self) -> Result<crate::Module, Error> {
         let mut module = {
             if self.next()? != spirv::MAGIC_NUMBER {
                 return Err(Error::InvalidHeader);
