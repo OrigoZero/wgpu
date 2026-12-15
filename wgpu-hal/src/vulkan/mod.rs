@@ -762,69 +762,116 @@ impl Drop for Device {
 /// to [`vkQueueSubmit`] for the commands to wait on before beginning execution,
 /// and to signal when their execution is done.
 ///
-/// Normally this can be done with a single semaphore, waited on and then
-/// signalled for each submission. At any given time there's exactly one
-/// submission that would signal the semaphore, and exactly one waiting on it,
-/// as Vulkan requires.
+/// Where the device has timeline semaphores, one timeline semaphore carries the
+/// order: submission `n` waits for the value `n - 1` and signals `n`. A wait on
+/// a timeline value can be submitted before the work that signals it has run,
+/// so `vkQueueSubmit` returns as soon as the work is queued. A wait on a binary
+/// semaphore cannot: Mesa's common queue runtime, which submits from a thread
+/// of its own (lavapipe always does), holds `vkQueueSubmit` until the
+/// submission that signals the semaphore has run, so every submit would wait
+/// for the previous one to finish on the device.
 ///
-/// However, as of Oct 2021, bug [#5508] in the Mesa ANV drivers caused them to
-/// hang if we use a single semaphore. The workaround is to alternate between
-/// two semaphores. The bug has been fixed in Mesa, but we should probably keep
-/// the workaround until, say, Oct 2026.
+/// Without timeline semaphores, binary semaphores carry the order. Normally
+/// this can be done with a single semaphore, waited on and then signalled for
+/// each submission. However, as of Oct 2021, bug [#5508] in the Mesa ANV
+/// drivers caused them to hang if we use a single semaphore. The workaround is
+/// to alternate between two semaphores.
 ///
 /// [`wgpu_hal::Queue`]: crate::Queue
 /// [`submit`]: crate::Queue::submit
 /// [`vkQueueSubmit`]: https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#vkQueueSubmit
 /// [#5508]: https://gitlab.freedesktop.org/mesa/mesa/-/issues/5508
 #[derive(Clone)]
-struct RelaySemaphores {
-    /// The semaphore the next submission should wait on before beginning
-    /// execution on the GPU. This is `None` for the first submission, which
-    /// should not wait on anything at all.
-    wait: Option<vk::Semaphore>,
+enum RelaySemaphores {
+    /// One timeline semaphore and the value the last submission signalled
+    /// (`0` before the first, which waits on nothing).
+    Timeline {
+        semaphore: vk::Semaphore,
+        signalled: u64,
+    },
+    /// Two binary semaphores, alternated.
+    Binary {
+        /// The semaphore the next submission should wait on before beginning
+        /// execution on the GPU. This is `None` for the first submission, which
+        /// should not wait on anything at all.
+        wait: Option<vk::Semaphore>,
 
-    /// The semaphore the next submission should signal when it has finished
-    /// execution on the GPU.
-    signal: vk::Semaphore,
+        /// The semaphore the next submission should signal when it has finished
+        /// execution on the GPU.
+        signal: vk::Semaphore,
+    },
+}
+
+/// What one submission waits on and signals to keep the queue's order.
+struct RelayStep {
+    wait: Option<SemaphoreType>,
+    signal: SemaphoreType,
 }
 
 impl RelaySemaphores {
     fn new(device: &DeviceShared) -> Result<Self, crate::DeviceError> {
-        Ok(Self {
-            wait: None,
-            signal: device.new_binary_semaphore("RelaySemaphores: 1")?,
+        Ok(if device.private_caps.timeline_semaphores {
+            Self::Timeline {
+                semaphore: device.new_timeline_semaphore("RelaySemaphores: timeline")?,
+                signalled: 0,
+            }
+        } else {
+            Self::Binary {
+                wait: None,
+                signal: device.new_binary_semaphore("RelaySemaphores: 1")?,
+            }
         })
     }
 
-    /// Advances the semaphores, returning the semaphores that should be used for a submission.
-    fn advance(&mut self, device: &DeviceShared) -> Result<Self, crate::DeviceError> {
-        let old = self.clone();
-
-        // Build the state for the next submission.
-        match self.wait {
-            None => {
-                // The `old` values describe the first submission to this queue.
-                // The second submission should wait on `old.signal`, and then
-                // signal a new semaphore which we'll create now.
-                self.wait = Some(old.signal);
-                self.signal = device.new_binary_semaphore("RelaySemaphores: 2")?;
+    /// Advances the semaphores, returning what the next submission should wait
+    /// on and signal.
+    fn advance(&mut self, device: &DeviceShared) -> Result<RelayStep, crate::DeviceError> {
+        match self {
+            Self::Timeline {
+                semaphore,
+                signalled,
+            } => {
+                let wait =
+                    (*signalled > 0).then_some(SemaphoreType::Timeline(*semaphore, *signalled));
+                *signalled += 1;
+                Ok(RelayStep {
+                    wait,
+                    signal: SemaphoreType::Timeline(*semaphore, *signalled),
+                })
             }
-            Some(ref mut wait) => {
-                // What this submission signals, the next should wait.
-                mem::swap(wait, &mut self.signal);
+            Self::Binary { wait, signal } => {
+                let step = RelayStep {
+                    wait: wait.map(SemaphoreType::Binary),
+                    signal: SemaphoreType::Binary(*signal),
+                };
+                // Build the state for the next submission.
+                if let Some(next_wait) = wait.as_mut() {
+                    // What this submission signals, the next should wait.
+                    mem::swap(next_wait, signal);
+                } else {
+                    // This step describes the first submission to this queue.
+                    // The second submission should wait on its signal, and then
+                    // signal a new semaphore which we'll create now.
+                    *wait = Some(*signal);
+                    *signal = device.new_binary_semaphore("RelaySemaphores: 2")?;
+                }
+                Ok(step)
             }
-        };
-
-        Ok(old)
+        }
     }
 
     /// Destroys the semaphores.
     unsafe fn destroy(&self, device: &ash::Device) {
         unsafe {
-            if let Some(wait) = self.wait {
-                device.destroy_semaphore(wait, None);
+            match *self {
+                Self::Timeline { semaphore, .. } => device.destroy_semaphore(semaphore, None),
+                Self::Binary { wait, signal } => {
+                    if let Some(wait) = wait {
+                        device.destroy_semaphore(wait, None);
+                    }
+                    device.destroy_semaphore(signal, None);
+                }
             }
-            device.destroy_semaphore(self.signal, None);
         }
     }
 }
@@ -1680,16 +1727,13 @@ impl crate::Queue for Queue {
 
         // In order for submissions to be strictly ordered, we encode a dependency between each submission
         // using a pair of semaphores. This adds a wait if it is needed, and signals the next semaphore.
-        let semaphore_state = self.relay_semaphores.lock().advance(&self.device)?;
+        let relay = self.relay_semaphores.lock().advance(&self.device)?;
 
-        if let Some(sem) = semaphore_state.wait {
-            wait_semaphores.push_wait(
-                SemaphoreType::Binary(sem),
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-            );
+        if let Some(sem) = relay.wait {
+            wait_semaphores.push_wait(sem, vk::PipelineStageFlags::TOP_OF_PIPE);
         }
 
-        signal_semaphores.push_signal(SemaphoreType::Binary(semaphore_state.signal));
+        signal_semaphores.push_signal(relay.signal);
 
         // We need to signal our wgpu::Fence if we have one, this adds it to the signal list.
         signal_fence.maintain(&self.device.raw)?;
