@@ -305,11 +305,17 @@ impl super::DeviceShared {
         };
         let allocation = allocation.lock();
         let mask = self.private_caps.non_coherent_map_mask;
+        // Each range grows out to whole `nonCoherentAtomSize` units, its start
+        // down and its end up, as Vulkan asks of a range of memory that is not
+        // host coherent. The allocator places such an allocation at a whole
+        // atom and gives it whole atoms, so the grown range stays inside it.
         Some(ranges.map(move |range| {
+            let start = (allocation.offset() + range.start) & !mask;
+            let end = (allocation.offset() + range.end + mask) & !mask;
             vk::MappedMemoryRange::default()
                 .memory(allocation.memory())
-                .offset((allocation.offset() + range.start) & !mask)
-                .size((range.end - range.start + mask) & !mask)
+                .offset(start)
+                .size(end - start)
         }))
     }
 }
@@ -1014,16 +1020,13 @@ impl super::Device {
     /// If so, returns `Err(crate::DeviceError::OutOfMemory)`. If not, returns
     /// `Ok(())`.
     ///
-    /// The prediction quality depends on accurately selecting the heap that
-    /// [`gpu_allocator`] will use for the allocation, and is subject to
-    /// deteriorate if the logic in [`gpu_allocator`] changes.
+    /// The heap checked is the heap of the memory type [`gpu_allocator`]
+    /// takes for the allocation ([`gpu_allocator::vulkan::find_memory_type_index`]).
     fn error_if_would_oom_on_resource_allocation(
         &self,
         location: gpu_allocator::MemoryLocation,
         requirements: &vk::MemoryRequirements,
     ) -> Result<(), crate::DeviceError> {
-        use gpu_allocator::MemoryLocation;
-
         let Some(threshold) = self
             .shared
             .instance
@@ -1037,49 +1040,14 @@ impl super::Device {
             return Ok(());
         };
 
-        let preferred_flags = match location {
-            MemoryLocation::GpuOnly => vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            MemoryLocation::CpuToGpu => {
-                vk::MemoryPropertyFlags::HOST_VISIBLE
-                    | vk::MemoryPropertyFlags::HOST_COHERENT
-                    | vk::MemoryPropertyFlags::DEVICE_LOCAL
-            }
-            MemoryLocation::GpuToCpu => {
-                vk::MemoryPropertyFlags::HOST_VISIBLE
-                    | vk::MemoryPropertyFlags::HOST_COHERENT
-                    | vk::MemoryPropertyFlags::HOST_CACHED
-            }
-            MemoryLocation::Unknown => vk::MemoryPropertyFlags::empty(),
-        };
+        let selected_type = gpu_allocator::vulkan::find_memory_type_index(
+            memory_properties.types(),
+            requirements.memory_type_bits,
+            location,
+        )
+        .map(|i| &memory_properties.types()[i as usize]);
 
-        let mut selected_heap = memory_properties
-            .types()
-            .iter()
-            .enumerate()
-            .find(|(i, ty)| {
-                (1 << i) & requirements.memory_type_bits != 0
-                    && ty.property_flags.contains(preferred_flags)
-            });
-
-        if selected_heap.is_none() {
-            let required_flags = match location {
-                MemoryLocation::GpuOnly => vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                MemoryLocation::CpuToGpu | MemoryLocation::GpuToCpu => {
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-                }
-                MemoryLocation::Unknown => vk::MemoryPropertyFlags::empty(),
-            };
-            selected_heap = memory_properties
-                .types()
-                .iter()
-                .enumerate()
-                .find(|(i, ty)| {
-                    (1 << i) & requirements.memory_type_bits != 0
-                        && ty.property_flags.contains(required_flags)
-                });
-        }
-
-        if let Some((_, ty)) = selected_heap {
+        if let Some(ty) = selected_type {
             let i = ty.heap_index as usize;
             let heap_usage = memory_properties.heap_usage()[i];
             let heap_budget = memory_properties.heap_budget()[i];
