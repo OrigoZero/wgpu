@@ -1206,6 +1206,13 @@ impl crate::Device for super::Device {
     where
         I: Iterator<Item = crate::MemoryRange>,
     {
+        // GL flushes ranges only of a mapping made with
+        // `MAP_FLUSH_EXPLICIT_BIT` (`glFlushMappedBufferRange` on any other
+        // mapping is an `INVALID_OPERATION`); every other mapping reaches the
+        // buffer when it is unmapped.
+        if buffer.map_flags & glow::MAP_FLUSH_EXPLICIT_BIT == 0 {
+            return;
+        }
         let gl = &self.shared.context.lock();
         let map_state = buffer.map_state.lock();
         if map_state.mapped {
