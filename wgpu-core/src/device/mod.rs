@@ -261,7 +261,9 @@ pub(crate) fn map_buffer(
 
     let mapped = unsafe { core::slice::from_raw_parts_mut(mapping.ptr.as_ptr(), size as usize) };
 
-    // We can't call flush_mapped_ranges in this case, so we can't drain the uninitialized ranges either
+    // A read mapping of a buffer the CPU may not write keeps its zeroed
+    // ranges uninitialized: a backend whose read mapping is a copy of the
+    // buffer (GLES) never hands the zeros to the GPU.
     if !mapping.is_coherent
         && kind == MapMode::Read
         && !buffer.usage.contains(wgt::BufferUsages::MAP_WRITE)
@@ -276,6 +278,13 @@ pub(crate) fn map_buffer(
             let fill_range =
                 (uninitialized.start - offset) as usize..(uninitialized.end - offset) as usize;
             mapped[fill_range].fill(0);
+
+            // The zeros are written back now. Memory that is not host
+            // coherent would otherwise hold them in the CPU's cache until a
+            // later invalidate or eviction wrote them back over what the GPU
+            // wrote to the buffer since, in this range and in whatever else
+            // shares a cache line with it.
+            unsafe { raw_device.flush_mapped_ranges(raw_buffer, &[uninitialized]) };
         }
     } else {
         for uninitialized in buffer
