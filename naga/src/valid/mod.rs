@@ -610,6 +610,12 @@ impl Validator {
     ///
     /// [`Module`]: crate::Module
     pub fn new(flags: ValidationFlags, capabilities: Capabilities) -> Self {
+        crate::build_observer::observed(crate::build_observer::Build::Validating, || {
+            Self::new_unobserved(flags, capabilities)
+        })
+    }
+
+    fn new_unobserved(flags: ValidationFlags, capabilities: Capabilities) -> Self {
         let subgroup_operations = if capabilities.contains(Capabilities::SUBGROUP) {
             use SubgroupOperationSet as S;
             S::BASIC
@@ -754,7 +760,9 @@ impl Validator {
         module: &crate::Module,
     ) -> Result<ModuleInfo, Box<WithSpan<ValidationError>>> {
         self.overrides_resolved = false;
-        self.validate_impl(module)
+        crate::build_observer::observed(crate::build_observer::Build::Validating, || {
+            self.validate_impl(module)
+        })
     }
 
     /// Check the given module to be valid, requiring overrides to be resolved.
@@ -769,7 +777,9 @@ impl Validator {
         module: &crate::Module,
     ) -> Result<ModuleInfo, Box<WithSpan<ValidationError>>> {
         self.overrides_resolved = true;
-        self.validate_impl(module)
+        crate::build_observer::observed(crate::build_observer::Build::Validating, || {
+            self.validate_impl(module)
+        })
     }
 
     fn validate_impl(

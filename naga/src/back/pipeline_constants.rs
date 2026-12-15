@@ -74,6 +74,17 @@ pub fn process_overrides<'a>(
     entry_point: Option<(ir::ShaderStage, &str)>,
     pipeline_constants: &PipelineConstants,
 ) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PipelineConstantError> {
+    crate::build_observer::observed(crate::build_observer::Build::ResolvingOverrides, || {
+        process_overrides_unobserved(module, module_info, entry_point, pipeline_constants)
+    })
+}
+
+fn process_overrides_unobserved<'a>(
+    module: &'a Module,
+    module_info: &'a ModuleInfo,
+    entry_point: Option<(ir::ShaderStage, &str)>,
+    pipeline_constants: &PipelineConstants,
+) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PipelineConstantError> {
     let mut handles = module
         .overrides
         .iter()

@@ -111,6 +111,7 @@ extern crate naga_types as nt;
 
 mod arena;
 pub mod back;
+pub mod build_observer;
 pub mod common;
 pub mod compact;
 pub mod diagnostic_filter;
