@@ -43,6 +43,8 @@ pub trait DynDevice: DynResource {
     unsafe fn flush_mapped_ranges(&self, buffer: &dyn DynBuffer, ranges: &[MemoryRange]);
     /// Dynamic version of [Device::invalidate_mapped_ranges]
     unsafe fn invalidate_mapped_ranges(&self, buffer: &dyn DynBuffer, ranges: &[MemoryRange]);
+    /// Dynamic version of [Device::maps_buffer_in_place]
+    unsafe fn maps_buffer_in_place(&self, buffer: &dyn DynBuffer) -> bool;
 
     /// Dynamic version of [Device::create_texture]
     unsafe fn create_texture(
@@ -272,6 +274,11 @@ impl<D: Device + DynResource> DynDevice for D {
     unsafe fn invalidate_mapped_ranges(&self, buffer: &dyn DynBuffer, ranges: &[MemoryRange]) {
         let buffer = buffer.expect_downcast_ref();
         unsafe { D::invalidate_mapped_ranges(self, buffer, ranges.iter().cloned()) }
+    }
+
+    unsafe fn maps_buffer_in_place(&self, buffer: &dyn DynBuffer) -> bool {
+        let buffer = buffer.expect_downcast_ref();
+        unsafe { D::maps_buffer_in_place(self, buffer) }
     }
 
     unsafe fn create_texture(

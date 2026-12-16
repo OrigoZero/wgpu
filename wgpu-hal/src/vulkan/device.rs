@@ -1276,6 +1276,18 @@ impl crate::Device for super::Device {
         }
     }
 
+    unsafe fn maps_buffer_in_place(&self, buffer: &super::Buffer) -> bool {
+        let super::BufferOwnership::Managed(ref allocation) = buffer.ownership else {
+            return false;
+        };
+        match *allocation.lock() {
+            // gpu-allocator maps every block of a host-visible memory type when
+            // it makes the block.
+            super::BufferMemoryBacking::Managed(ref allocation) => allocation.mapped_ptr().is_some(),
+            super::BufferMemoryBacking::VulkanMemory { .. } => false,
+        }
+    }
+
     unsafe fn create_texture(
         &self,
         desc: &crate::TextureDescriptor,

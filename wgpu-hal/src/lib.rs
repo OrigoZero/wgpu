@@ -995,7 +995,8 @@ pub trait Device: WasmNotSendSync {
     /// # Safety
     ///
     /// - The given `buffer` must have been created with the [`MAP_READ`] or
-    ///   [`MAP_WRITE`] flags set in [`BufferDescriptor::usage`].
+    ///   [`MAP_WRITE`] flags set in [`BufferDescriptor::usage`], or be a
+    ///   buffer [`Device::maps_buffer_in_place`] answers `true` for.
     ///
     /// - The given `range` must fall within the size of `buffer`.
     ///
@@ -1060,6 +1061,18 @@ pub trait Device: WasmNotSendSync {
     unsafe fn invalidate_mapped_ranges<I>(&self, buffer: &<Self::A as Api>::Buffer, ranges: I)
     where
         I: Iterator<Item = MemoryRange>;
+
+    /// Whether [`Device::map_buffer`] can map `buffer` whatever the usage it
+    /// was created with: the buffer's memory is memory the host maps, so a
+    /// write through the mapping writes the buffer's own memory and reaches
+    /// the device with no copy. On a GPU that shares its memory with the host
+    /// (an integrated or a phone GPU) this is the memory a buffer the host
+    /// never maps lands in too.
+    ///
+    /// # Safety
+    ///
+    /// - The given `buffer` must not have been destroyed.
+    unsafe fn maps_buffer_in_place(&self, buffer: &<Self::A as Api>::Buffer) -> bool;
 
     /// Creates a new texture.
     ///

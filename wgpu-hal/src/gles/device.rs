@@ -1237,6 +1237,12 @@ impl crate::Device for super::Device {
         //TODO: do we need to do anything?
     }
 
+    unsafe fn maps_buffer_in_place(&self, buffer: &super::Buffer) -> bool {
+        // A buffer with no GL name is the host memory its mapping hands out;
+        // one made for write mappings maps its own storage.
+        buffer.raw.is_none() || buffer.map_flags & glow::MAP_WRITE_BIT != 0
+    }
+
     unsafe fn create_texture(
         &self,
         desc: &crate::TextureDescriptor,

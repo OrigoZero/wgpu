@@ -1512,6 +1512,21 @@ impl Device {
             Ok::<_, resource::CreateBufferError>(())
         };
 
+        // A buffer mapped at creation is written through a mapping of its own
+        // memory when it is made for write mappings, or when its memory is
+        // memory the host maps whatever the buffer's usage (on a GPU that
+        // shares its memory with the host, every buffer's). Any other is
+        // written through a staging buffer and a copy.
+        let maps_at_creation_in_place = desc.mapped_at_creation
+            && (desc.usage.contains(wgt::BufferUsages::MAP_WRITE) || {
+                let snatch_guard = self.snatchable_lock.read();
+                let raw = buffer
+                    .raw(&snatch_guard)
+                    .expect("newly-created buffer cannot be destroyed");
+                // SAFETY: the buffer was just created and is not destroyed.
+                unsafe { self.raw().maps_buffer_in_place(raw) }
+            });
+
         let buffer_use = if !desc.mapped_at_creation {
             if tail_start == final_size {
                 // No tail init necessary
@@ -1538,10 +1553,12 @@ impl Device {
                 // Queue is gone, buffer will not be used.
             }
             wgt::BufferUses::empty()
-        } else if desc.usage.contains(wgt::BufferUsages::MAP_WRITE) {
-            // Mapped-at-creation with MAP_WRITE. Tail init by mapping, then map the
-            // application-visible portion of the buffer. Don't do both in the same
-            // mapping, because the application shouldn't see the tail.
+        } else if maps_at_creation_in_place {
+            // Mapped-at-creation in place: the application writes the buffer's
+            // own memory, with no staging buffer and no copy. Tail init by
+            // mapping, then map the application-visible portion of the buffer.
+            // Don't do both in the same mapping, because the application
+            // shouldn't see the tail.
             let snatch_guard = self.snatchable_lock.read();
             if tail_start != final_size {
                 init_buffer_tail(&buffer, &snatch_guard)?;
@@ -1563,7 +1580,7 @@ impl Device {
             };
             wgt::BufferUses::MAP_WRITE
         } else {
-            // Mapped-at-creation without MAP_WRITE. Create and zero-initialize a staging
+            // Mapped-at-creation through staging. Create and zero-initialize a staging
             // buffer for the entire buffer (including tail). It is okay to use a single
             // mapping, `get_mapped_range` will still only expose the application-visible
             // range. The application could corrupt the tail with an out-of-bounds write,

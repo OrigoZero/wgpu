@@ -595,6 +595,21 @@ impl crate::Device for super::Device {
 
     unsafe fn flush_mapped_ranges<I>(&self, _buffer: &super::Buffer, _ranges: I) {}
     unsafe fn invalidate_mapped_ranges<I>(&self, _buffer: &super::Buffer, _ranges: I) {}
+    unsafe fn maps_buffer_in_place(&self, buffer: &super::Buffer) -> bool {
+        let mut properties = Direct3D12::D3D12_HEAP_PROPERTIES::default();
+        if unsafe { buffer.resource.GetHeapProperties(Some(&mut properties), None) }.is_err() {
+            return false;
+        }
+        match properties.Type {
+            Direct3D12::D3D12_HEAP_TYPE_UPLOAD | Direct3D12::D3D12_HEAP_TYPE_READBACK => true,
+            Direct3D12::D3D12_HEAP_TYPE_CUSTOM => !matches!(
+                properties.CPUPageProperty,
+                Direct3D12::D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE
+                    | Direct3D12::D3D12_CPU_PAGE_PROPERTY_UNKNOWN
+            ),
+            _ => false,
+        }
+    }
 
     unsafe fn create_texture(
         &self,
