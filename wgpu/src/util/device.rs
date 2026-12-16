@@ -17,6 +17,10 @@ pub struct BufferInitDescriptor<'a> {
 /// Utility methods not meant to be in the main API.
 pub trait DeviceExt {
     /// Creates a [Buffer](crate::Buffer) with data to initialize it.
+    ///
+    /// A buffer the device cannot create is returned invalid with its
+    /// contents unwritten, and the device reports the error, as
+    /// [`Device::create_buffer`](crate::Device::create_buffer) does.
     fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> crate::Buffer;
 
     /// Upload an entire texture and its mipmaps from a source buffer.
@@ -67,11 +71,15 @@ impl DeviceExt for crate::Device {
 
             let buffer = self.create_buffer(&wgt_descriptor);
 
-            buffer
-                .get_mapped_range_mut(..)
-                .expect("Failed to get mapped range for buffer created with mapped_at_creation")
-                .slice(..unpadded_size as usize)
-                .copy_from_slice(descriptor.contents);
+            // A buffer the device could not make (out of memory, a lost
+            // device, a descriptor it rejects) is invalid and holds no
+            // mapping; the device has reported why. Its contents go unwritten
+            // and it is returned invalid, as `create_buffer` returns it.
+            if let Ok(mut mapped) = buffer.get_mapped_range_mut(..) {
+                mapped
+                    .slice(..unpadded_size as usize)
+                    .copy_from_slice(descriptor.contents);
+            }
             buffer.unmap();
 
             buffer

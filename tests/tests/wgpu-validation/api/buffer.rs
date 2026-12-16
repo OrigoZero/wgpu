@@ -21,3 +21,41 @@ fn destroyed_buffer() {
 
     queue.submit([encoder.finish()]);
 }
+
+/// A buffer built from contents that the device refuses to create comes back
+/// invalid with the error reported, rather than panicking on the mapping the
+/// invalid buffer does not hold.
+#[test]
+fn create_buffer_init_of_a_refused_buffer_reports_the_error() {
+    use wgpu::util::DeviceExt as _;
+
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let buffer = wgpu_test::fail(
+        &device,
+        || {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("refused"),
+                contents: &[1u8; 6],
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+            })
+        },
+        Some("usage"),
+    );
+    assert_eq!(buffer.size(), 8);
+}
+
+/// A buffer built from contents on a destroyed device comes back invalid
+/// rather than panicking on the mapping the invalid buffer does not hold.
+#[test]
+fn create_buffer_init_on_a_destroyed_device_returns_an_invalid_buffer() {
+    use wgpu::util::DeviceExt as _;
+
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    device.destroy();
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("after destroy"),
+        contents: &[1u8; 16],
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    assert_eq!(buffer.size(), 16);
+}
