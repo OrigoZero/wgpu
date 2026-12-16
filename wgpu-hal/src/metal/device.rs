@@ -558,6 +558,9 @@ impl crate::Device for super::Device {
     unsafe fn unmap_buffer(&self, _buffer: &super::Buffer) {}
     unsafe fn flush_mapped_ranges<I>(&self, _buffer: &super::Buffer, _ranges: I) {}
     unsafe fn invalidate_mapped_ranges<I>(&self, _buffer: &super::Buffer, _ranges: I) {}
+    unsafe fn maps_buffer_in_place(&self, buffer: &super::Buffer) -> bool {
+        buffer.raw.storageMode() == MTLStorageMode::Shared
+    }
 
     unsafe fn create_texture(
         &self,
