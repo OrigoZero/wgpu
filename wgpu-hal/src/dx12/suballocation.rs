@@ -206,6 +206,12 @@ impl Allocator {
             .map(|block| wgt::MemoryBlockReport {
                 size: block.size,
                 allocations: block.allocations.clone(),
+                memory_type_index: block.memory_type_index,
+                device_local: block.memory.device_local,
+                host_visible: block.memory.host_visible,
+                host_cached: block.memory.host_cached,
+                dedicated: block.dedicated,
+                mapped_address: block.mapped_address,
             })
             .collect();
 

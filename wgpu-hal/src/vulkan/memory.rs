@@ -126,6 +126,12 @@ impl MemoryAllocators {
                         size: block.size,
                         allocations: (block.allocations.start + allocation_base)
                             ..(block.allocations.end + allocation_base),
+                        memory_type_index: block.memory_type_index,
+                        device_local: block.memory.device_local,
+                        host_visible: block.memory.host_visible,
+                        host_cached: block.memory.host_cached,
+                        dedicated: block.dedicated,
+                        mapped_address: block.mapped_address,
                     }),
             );
             total_allocated_bytes += report.total_allocated_bytes;

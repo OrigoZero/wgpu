@@ -349,8 +349,9 @@ ndk-sys = "0.6"
 wgpu = { path = "./wgpu" }
 # gpu-allocator from OrigoZero/gpu-allocator, branch `zero`: wgpu-hal's Vulkan
 # backend checks a heap's budget against the memory type the allocator takes
-# (`gpu_allocator::vulkan::find_memory_type_index`).
-gpu-allocator = { git = "https://github.com/OrigoZero/gpu-allocator", rev = "79905f2c6325cdd12edcb2a85df2e171b23c9e5a" }
+# (`gpu_allocator::vulkan::find_memory_type_index`), and its allocator report
+# states each block's memory and where a host-visible block is mapped.
+gpu-allocator = { git = "https://github.com/OrigoZero/gpu-allocator", rev = "feaa8d2c9b1879041c2d3256f50d1196295bae46" }
 
 [profile.release]
 lto = "thin"

@@ -20,6 +20,7 @@ mod regression {
 }
 
 mod adapter;
+mod allocator_report_blocks;
 mod bgra8unorm_storage;
 mod bind_group_layout_dedup;
 mod bind_group_rebound_in_pass;
@@ -106,6 +107,7 @@ fn all_tests() -> Vec<wgpu_test::GpuTestInitializer> {
     let mut tests = Vec::new();
 
     adapter::all_tests(&mut tests);
+    allocator_report_blocks::all_tests(&mut tests);
     bgra8unorm_storage::all_tests(&mut tests);
     buffer_resource_limits::all_tests(&mut tests);
     bind_group_layout_dedup::all_tests(&mut tests);

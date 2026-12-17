@@ -205,6 +205,21 @@ pub struct MemoryBlockReport {
     /// The range of allocations in [`AllocatorReport::allocations`] that are associated
     /// to this memory block.
     pub allocations: Range<usize>,
+    /// The index of the backend's memory type the block was allocated from.
+    pub memory_type_index: usize,
+    /// Whether the block's memory is local to the device.
+    pub device_local: bool,
+    /// Whether the host can map the block's memory.
+    pub host_visible: bool,
+    /// Whether the host caches the block's memory, so it reads it back fast.
+    pub host_cached: bool,
+    /// Whether the block was made for one allocation alone, so no other
+    /// allocation is placed in it.
+    pub dedicated: bool,
+    /// The address of the block's first byte in the process, where the
+    /// allocator maps the whole block (a block of host-visible memory on
+    /// Vulkan). `None` for a block the allocator does not map.
+    pub mapped_address: Option<usize>,
 }
 
 /// A report that can be generated for informational purposes using `Allocator::generate_report()`.
