@@ -81,14 +81,11 @@ impl super::DeviceShared {
         view: super::ResourceIdentity<vk::ImageView>,
         counters: &wgt::HalCounters,
     ) {
-        self.framebuffers.lock().retain(|key, framebuffer| {
-            let keep = !key.attachment_identities.contains(&view);
-            if !keep {
-                unsafe { self.raw.destroy_framebuffer(*framebuffer, None) };
-                counters.framebuffers.sub(1);
-            }
-            keep
-        });
+        let taken = self.framebuffers.lock().take_of(view);
+        for framebuffer in taken {
+            unsafe { self.raw.destroy_framebuffer(framebuffer, None) };
+            counters.framebuffers.sub(1);
+        }
     }
 
     /// The framebuffer of `key`, created on its first use.
@@ -97,29 +94,22 @@ impl super::DeviceShared {
         key: super::FramebufferKey,
         counters: &wgt::HalCounters,
     ) -> Result<vk::Framebuffer, crate::DeviceError> {
-        Ok(match self.framebuffers.lock().entry(key) {
-            Entry::Occupied(e) => *e.get(),
-            Entry::Vacant(e) => {
-                let super::FramebufferKey {
-                    raw_pass,
-                    ref attachment_views,
-                    attachment_identities: _,
-                    extent,
-                } = *e.key();
+        let mut framebuffers = self.framebuffers.lock();
+        if let Some(raw) = framebuffers.get(&key) {
+            return Ok(raw);
+        }
+        let vk_info = vk::FramebufferCreateInfo::default()
+            .render_pass(key.raw_pass)
+            .width(key.extent.width)
+            .height(key.extent.height)
+            .layers(key.extent.depth_or_array_layers)
+            .attachments(&key.attachment_views);
 
-                let vk_info = vk::FramebufferCreateInfo::default()
-                    .render_pass(raw_pass)
-                    .width(extent.width)
-                    .height(extent.height)
-                    .layers(extent.depth_or_array_layers)
-                    .attachments(attachment_views);
-
-                let raw = unsafe { self.raw.create_framebuffer(&vk_info, None) }
-                    .map_err(super::map_host_device_oom_err)?;
-                counters.framebuffers.add(1);
-                *e.insert(raw)
-            }
-        })
+        let raw = unsafe { self.raw.create_framebuffer(&vk_info, None) }
+            .map_err(super::map_host_device_oom_err)?;
+        counters.framebuffers.add(1);
+        framebuffers.insert(key, raw);
+        Ok(raw)
     }
 
     pub fn make_render_pass(
