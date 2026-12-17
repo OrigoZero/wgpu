@@ -30,6 +30,7 @@ pub mod conv;
 mod descriptor;
 mod device;
 mod drm;
+mod framebuffer_cache;
 mod instance;
 mod memory;
 mod pnext_chain;
@@ -688,7 +689,7 @@ struct DeviceShared {
     /// attachments. A framebuffer lives until one of its attachment views is
     /// destroyed ([`DeviceShared::forget_framebuffers_of`]), so a frame that
     /// renders to the same targets as the frame before creates none.
-    framebuffers: Mutex<FastHashMap<FramebufferKey, vk::Framebuffer>>,
+    framebuffers: Mutex<framebuffer_cache::FramebufferCache<vk::Framebuffer>>,
     sampler_cache: Mutex<sampler::SamplerCache>,
     memory_allocations_counter: InternalCounter,
 
@@ -714,7 +715,7 @@ struct DeviceShared {
 
 impl Drop for DeviceShared {
     fn drop(&mut self) {
-        for (_, framebuffer) in self.framebuffers.lock().drain() {
+        for framebuffer in self.framebuffers.lock().drain() {
             unsafe { self.raw.destroy_framebuffer(framebuffer, None) };
         }
         for &raw in self.render_passes.lock().values() {
