@@ -781,6 +781,26 @@ pub fn map_buffer_usage_to_barrier(
     (stages, access)
 }
 
+/// The stages and accesses a barrier waits for before a buffer leaves `usage`.
+///
+/// [`map_buffer_usage_to_barrier`], and the compute shader stage for an
+/// indirect buffer: a driver can serve `num_workgroups` to the workgroups of an
+/// indirect dispatch out of its argument buffer while they run (Intel's does),
+/// so the arguments stay in use until those workgroups end. The
+/// `INDIRECT_COMMAND_READ` access a barrier into `INDIRECT` states covers the
+/// read itself.
+pub fn map_buffer_usage_to_source_barrier(
+    usage: wgt::BufferUses,
+    queue_flags: vk::QueueFlags,
+    features: wgt::Features,
+) -> (vk::PipelineStageFlags, vk::AccessFlags) {
+    let (mut stages, access) = map_buffer_usage_to_barrier(usage, queue_flags, features);
+    if usage.contains(wgt::BufferUses::INDIRECT) && queue_flags.contains(vk::QueueFlags::COMPUTE) {
+        stages |= vk::PipelineStageFlags::COMPUTE_SHADER;
+    }
+    (stages, access)
+}
+
 fn shader_stages(queue_flags: vk::QueueFlags, features: wgt::Features) -> vk::PipelineStageFlags {
     let mut stages = vk::PipelineStageFlags::empty();
 
@@ -1316,6 +1336,40 @@ mod tests {
                 | vk::PipelineStageFlags::COMPUTE_SHADER
         );
         assert_eq!(access, vk::AccessFlags::UNIFORM_READ);
+    }
+
+    #[test]
+    fn leaving_indirect_use_waits_for_compute_shaders() {
+        let usage = wgt::BufferUses::INDIRECT;
+        let queue = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+        let features = wgt::Features::empty();
+
+        assert_eq!(
+            map_buffer_usage_to_source_barrier(usage, queue, features),
+            (
+                vk::PipelineStageFlags::DRAW_INDIRECT | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::AccessFlags::INDIRECT_COMMAND_READ
+            )
+        );
+        // Entering it holds back the command that reads the arguments alone.
+        assert_eq!(
+            map_buffer_usage_to_barrier(usage, queue, features),
+            (
+                vk::PipelineStageFlags::DRAW_INDIRECT,
+                vk::AccessFlags::INDIRECT_COMMAND_READ
+            )
+        );
+        // A queue that runs no compute has no compute stage to wait for.
+        assert_eq!(
+            map_buffer_usage_to_source_barrier(usage, vk::QueueFlags::GRAPHICS, features).0,
+            vk::PipelineStageFlags::DRAW_INDIRECT
+        );
+        // Every other use leaves as it enters.
+        let other = wgt::BufferUses::all() - usage;
+        assert_eq!(
+            map_buffer_usage_to_source_barrier(other, vk::QueueFlags::empty(), features),
+            map_buffer_usage_to_barrier(other, vk::QueueFlags::empty(), features)
+        );
     }
 
     #[test]
