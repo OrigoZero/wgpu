@@ -21,6 +21,39 @@ enum Command {
         dst: Buffer,
         regions: Vec<crate::BufferCopy>,
     },
+    WriteCompactSize {
+        buffer: Buffer,
+    },
+    AccelerationStructure(AccelerationStructureCommand),
+}
+
+/// The compacted size the noop backend states for every structure.
+const COMPACT_SIZE: wgt::BufferAddress = 128;
+
+/// A command over acceleration structures, as the noop backend was given it.
+///
+/// The noop backend holds no acceleration structures, so it executes none of
+/// these. Its queue keeps the ones of its last submission
+/// ([`Context::last_acceleration_structure_commands`]), in which the order
+/// they were recorded in can be read.
+///
+/// [`Context::last_acceleration_structure_commands`]: super::Context::last_acceleration_structure_commands
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccelerationStructureCommand {
+    /// Builds of bottom level structures, or of top level ones.
+    Build {
+        top_level: bool,
+    },
+    Barrier {
+        from: crate::AccelerationStructureUses,
+        to: crate::AccelerationStructureUses,
+    },
+    ReadCompactSize,
+    /// A buffer holding a compacted size changes use.
+    CompactSizeBarrier {
+        to: wgt::BufferUses,
+    },
+    Copy,
 }
 
 impl CommandBuffer {
@@ -32,6 +65,15 @@ impl CommandBuffer {
         for command in &self.commands {
             unsafe { command.execute() };
         }
+    }
+
+    pub(crate) fn acceleration_structure_commands(
+        &self,
+    ) -> impl Iterator<Item = AccelerationStructureCommand> + '_ {
+        self.commands.iter().filter_map(|command| match *command {
+            Command::AccelerationStructure(command) => Some(command),
+            _ => None,
+        })
     }
 
     pub(crate) fn new() -> Self {
@@ -62,6 +104,15 @@ impl crate::CommandEncoder for CommandBuffer {
     where
         T: Iterator<Item = crate::BufferBarrier<'a, Buffer>>,
     {
+        for barrier in barriers {
+            if barrier.usage.from == wgt::BufferUses::ACCELERATION_STRUCTURE_QUERY {
+                self.commands.push(Command::AccelerationStructure(
+                    AccelerationStructureCommand::CompactSizeBarrier {
+                        to: barrier.usage.to,
+                    },
+                ));
+            }
+        }
     }
 
     unsafe fn transition_textures<'a, T>(&mut self, barriers: T)
@@ -132,6 +183,12 @@ impl crate::CommandEncoder for CommandBuffer {
         acceleration_structure: &Resource,
         buf: &Buffer,
     ) {
+        self.commands.push(Command::WriteCompactSize {
+            buffer: buf.clone(),
+        });
+        self.commands.push(Command::AccelerationStructure(
+            AccelerationStructureCommand::ReadCompactSize,
+        ));
     }
     unsafe fn reset_queries(&mut self, set: &Resource, range: Range<u32>) {}
     unsafe fn copy_query_results(
@@ -279,12 +336,28 @@ impl crate::CommandEncoder for CommandBuffer {
         Api: 'a,
         T: IntoIterator<Item = crate::BuildAccelerationStructureDescriptor<'a, Buffer, Resource>>,
     {
+        for descriptor in descriptors {
+            self.commands.push(Command::AccelerationStructure(
+                AccelerationStructureCommand::Build {
+                    top_level: matches!(
+                        descriptor.entries,
+                        crate::AccelerationStructureEntries::Instances(_)
+                    ),
+                },
+            ));
+        }
     }
 
     unsafe fn place_acceleration_structure_barrier(
         &mut self,
-        _barriers: crate::AccelerationStructureBarrier,
+        barrier: crate::AccelerationStructureBarrier,
     ) {
+        self.commands.push(Command::AccelerationStructure(
+            AccelerationStructureCommand::Barrier {
+                from: barrier.usage.from,
+                to: barrier.usage.to,
+            },
+        ));
     }
 
     unsafe fn copy_acceleration_structure_to_acceleration_structure(
@@ -293,6 +366,9 @@ impl crate::CommandEncoder for CommandBuffer {
         dst: &Resource,
         copy: wgt::AccelerationStructureCopy,
     ) {
+        self.commands.push(Command::AccelerationStructure(
+            AccelerationStructureCommand::Copy,
+        ));
     }
 
     unsafe fn set_acceleration_structure_dependencies(
@@ -351,6 +427,17 @@ impl Command {
                     dst_region.copy_from_slice(src_region);
                 }
             }
+
+            Command::WriteCompactSize { buffer } => {
+                let size = COMPACT_SIZE.to_ne_bytes();
+                // SAFETY:
+                // Caller is responsible for ensuring this does not alias.
+                let slice: &mut [u8] =
+                    unsafe { &mut *buffer.get_slice_ptr(0..size.len() as wgt::BufferAddress) };
+                slice.copy_from_slice(&size);
+            }
+
+            Command::AccelerationStructure(_) => {}
         }
     }
 }

@@ -1,3 +1,4 @@
+mod acceleration_structure_order;
 mod binding_arrays;
 mod buffer;
 mod buffer_mapping;

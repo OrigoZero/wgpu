@@ -771,6 +771,22 @@ impl PendingWrites {
                 }
             }
 
+            // The command buffers of this submission may build a TLAS over the
+            // compacted structures copied here, which waits for the copies. The
+            // barrier behind that build orders them with the shaders tracing it.
+            if !pending_blas_s.is_empty() {
+                unsafe {
+                    self.command_encoder.place_acceleration_structure_barrier(
+                        hal::AccelerationStructureBarrier {
+                            usage: hal::StateTransition {
+                                from: hal::AccelerationStructureUses::COPY_DST,
+                                to: hal::AccelerationStructureUses::BUILD_INPUT,
+                            },
+                        },
+                    );
+                }
+            }
+
             let cmd_buf = unsafe { self.command_encoder.end_encoding() }
                 .map_err(|e| device.handle_hal_error(e))?;
             self.is_recording = false;

@@ -3,14 +3,14 @@
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use core::{ptr, sync::atomic::Ordering, time::Duration};
 
-use wgpu_sync::atomic::AtomicU64;
+use wgpu_sync::{atomic::AtomicU64, Mutex};
 
 use crate::TlasInstance;
 
 mod buffer;
 pub use buffer::Buffer;
 mod command;
-pub use command::CommandBuffer;
+pub use command::{AccelerationStructureCommand, CommandBuffer};
 
 #[derive(Clone, Debug)]
 pub struct Api;
@@ -18,6 +18,22 @@ pub struct Api;
 #[derive(Debug)]
 pub struct Context {
     options: Arc<wgt::NoopBackendOptions>,
+    last_acceleration_structure_commands: Mutex<Vec<AccelerationStructureCommand>>,
+}
+
+impl Context {
+    fn new(options: &Arc<wgt::NoopBackendOptions>) -> Self {
+        Self {
+            options: Arc::clone(options),
+            last_acceleration_structure_commands: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The acceleration structure commands of this queue's last submission,
+    /// in the order its command buffers hold them.
+    pub fn last_acceleration_structure_commands(&self) -> Vec<AccelerationStructureCommand> {
+        self.last_acceleration_structure_commands.lock().clone()
+    }
 }
 #[derive(Debug)]
 pub struct Encoder;
@@ -94,7 +110,7 @@ impl crate::Instance for Context {
     unsafe fn init(desc: &crate::InstanceDescriptor<'_>) -> Result<Self, crate::InstanceError> {
         let options = Arc::new(desc.backend_options.noop.clone());
         if options.enable {
-            Ok(Context { options })
+            Ok(Context::new(&options))
         } else {
             Err(crate::InstanceError::new(String::from(
                 "noop backend disabled because NoopBackendOptions::enable is false",
@@ -106,9 +122,7 @@ impl crate::Instance for Context {
         _display_handle: raw_window_handle::RawDisplayHandle,
         _window_handle: raw_window_handle::RawWindowHandle,
     ) -> Result<Context, crate::InstanceError> {
-        Ok(Context {
-            options: Arc::clone(&self.options),
-        })
+        Ok(Context::new(&self.options))
     }
     unsafe fn enumerate_adapters(
         &self,
@@ -142,9 +156,7 @@ impl crate::Instance for Context {
         };
 
         vec![crate::ExposedAdapter {
-            adapter: Context {
-                options: Arc::clone(&self.options),
-            },
+            adapter: Context::new(&self.options),
             info,
             features,
             capabilities,
@@ -225,12 +237,8 @@ impl crate::Adapter for Context {
         _memory_hints: &wgt::MemoryHints,
     ) -> DeviceResult<crate::OpenDevice<Api>> {
         Ok(crate::OpenDevice {
-            device: Context {
-                options: Arc::clone(&self.options),
-            },
-            queue: Context {
-                options: Arc::clone(&self.options),
-            },
+            device: Context::new(&self.options),
+            queue: Context::new(&self.options),
         })
     }
     unsafe fn texture_format_capabilities(
@@ -277,6 +285,10 @@ impl crate::Queue for Context {
                 cb.execute();
             }
         }
+        *self.last_acceleration_structure_commands.lock() = command_buffers
+            .iter()
+            .flat_map(|cb| cb.acceleration_structure_commands())
+            .collect();
         fence.value.store(fence_value, Ordering::Release);
         Ok(())
     }
@@ -469,7 +481,13 @@ impl crate::Device for Context {
         &self,
         _desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, Buffer>,
     ) -> crate::AccelerationStructureBuildSizes {
-        Default::default()
+        // A build that needs no scratch memory has nothing to build, and
+        // wgpu-core records none.
+        crate::AccelerationStructureBuildSizes {
+            acceleration_structure_size: 256,
+            update_scratch_size: 256,
+            build_scratch_size: 256,
+        }
     }
     unsafe fn get_acceleration_structure_device_address(
         &self,

@@ -1391,9 +1391,15 @@ fn build_blas<'a>(
 
     if blas_present {
         unsafe {
+            // A build writes its structure in place, so it waits for everything
+            // that reads what the structure held: the builds of the TLASes over
+            // it, the shaders tracing them, and its compaction.
             cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {
                 usage: hal::StateTransition {
-                    from: hal::AccelerationStructureUses::BUILD_INPUT,
+                    from: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::SHADER_INPUT
+                        | hal::AccelerationStructureUses::QUERY_INPUT
+                        | hal::AccelerationStructureUses::COPY_SRC,
                     to: hal::AccelerationStructureUses::BUILD_OUTPUT,
                 },
             });
@@ -1410,17 +1416,36 @@ fn build_blas<'a>(
 
     let mut source_usage = hal::AccelerationStructureUses::empty();
     let mut destination_usage = hal::AccelerationStructureUses::empty();
-    for &(buf, blas) in blas_s_for_compaction.iter() {
+    if !blas_s_for_compaction.is_empty() {
+        let size_barriers = |to| {
+            blas_s_for_compaction
+                .iter()
+                .map(|&(buffer, _)| hal::BufferBarrier {
+                    buffer,
+                    usage: hal::StateTransition {
+                        from: BufferUses::ACCELERATION_STRUCTURE_QUERY,
+                        to,
+                    },
+                })
+                .collect::<Vec<_>>()
+        };
         unsafe {
-            cmd_buf_raw.transition_buffers(&[hal::BufferBarrier {
-                buffer: buf,
+            // The compacted size is the built structure's, so its query waits
+            // for the build.
+            cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {
                 usage: hal::StateTransition {
-                    from: BufferUses::ACCELERATION_STRUCTURE_QUERY,
-                    to: BufferUses::ACCELERATION_STRUCTURE_QUERY,
+                    from: hal::AccelerationStructureUses::BUILD_OUTPUT,
+                    to: hal::AccelerationStructureUses::QUERY_INPUT,
                 },
-            }])
+            });
+            cmd_buf_raw
+                .transition_buffers(&size_barriers(BufferUses::ACCELERATION_STRUCTURE_QUERY));
+            for &(buffer, blas) in &blas_s_for_compaction {
+                cmd_buf_raw.read_acceleration_structure_compact_size(blas, buffer);
+            }
+            // The host reads the sizes once the submission is done.
+            cmd_buf_raw.transition_buffers(&size_barriers(BufferUses::MAP_READ));
         }
-        unsafe { cmd_buf_raw.read_acceleration_structure_compact_size(blas, buf) }
         destination_usage |= hal::AccelerationStructureUses::COPY_SRC;
     }
 
