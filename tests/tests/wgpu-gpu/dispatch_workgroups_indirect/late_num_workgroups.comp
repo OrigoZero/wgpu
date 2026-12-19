@@ -1,0 +1,23 @@
+// Each workgroup works for `spins` rounds and only then loads
+// `gl_NumWorkGroups`, which it writes to its own element of `seen`.
+//
+// GLSL loads the builtin where it is used, while naga loads an entry point's
+// builtins at its start, so this shader is compiled ahead of time:
+//
+//   glslangValidator -V --target-env vulkan1.1 -o late_num_workgroups.spv late_num_workgroups.comp
+#version 450
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer Seen { uint seen[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Work { uint spins; };
+
+void main() {
+    uint v = gl_WorkGroupID.x + 1u;
+    for (uint i = 0u; i < spins; i++) {
+        v = v * 1664525u + 1013904223u;
+        v ^= v >> 13;
+    }
+    // The load depends on the loop's result, so it stays behind the loop.
+    if (v != 0u) {
+        seen[gl_WorkGroupID.x] = gl_NumWorkGroups.x;
+    }
+}

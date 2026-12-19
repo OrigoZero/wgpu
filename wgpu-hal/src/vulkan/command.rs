@@ -317,7 +317,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let mut any = false;
 
         for bar in barriers {
-            let (src_stage, src_access) = conv::map_buffer_usage_to_barrier(
+            let (src_stage, src_access) = conv::map_buffer_usage_to_source_barrier(
                 bar.usage.from,
                 self.device.queue_flags,
                 self.device.features,
