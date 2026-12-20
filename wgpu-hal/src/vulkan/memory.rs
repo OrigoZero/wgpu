@@ -9,6 +9,31 @@ use core::ops::Deref;
 use ash::vk;
 use wgpu_sync::Mutex;
 
+/// Coherent upload memory on the host side of a discrete device.
+pub(super) fn host_upload_types(types: &[vk::MemoryType]) -> u32 {
+    let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+    types.iter().enumerate().fold(0, |mask, (i, ty)| {
+        let flags = ty.property_flags;
+        if flags.contains(host) && !flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            mask | (1 << i)
+        } else {
+            mask
+        }
+    })
+}
+
+/// A write mapping used solely as a transfer source crosses to the GPU
+/// in the copy. Initialization can also give it COPY_DST.
+pub(super) fn buffer_types(usage: wgt::BufferUses, allowed: u32, host: u32) -> u32 {
+    let staged = wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC;
+    let host = host & allowed;
+    if usage - wgt::BufferUses::COPY_DST == staged && host != 0 {
+        host
+    } else {
+        allowed
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum MemoryPool {
     General,
@@ -143,6 +168,54 @@ impl MemoryAllocators {
             blocks,
             total_allocated_bytes,
             total_reserved_bytes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{buffer_types, host_upload_types};
+    use ash::vk::{MemoryPropertyFlags as Flags, MemoryType};
+    use wgt::BufferUses as Uses;
+
+    #[test]
+    fn upload_buffers_use_permitted_host_memory() {
+        let visible = Flags::HOST_VISIBLE;
+        let host = visible | Flags::HOST_COHERENT;
+        let local = Flags::DEVICE_LOCAL;
+        let types = [
+            local,
+            local | host,
+            visible,
+            host,
+            host | Flags::HOST_CACHED,
+        ]
+        .map(|flags| MemoryType::default().property_flags(flags));
+        let mask = host_upload_types(&types);
+        assert_eq!(mask, 0b11000);
+        let upload = Uses::MAP_WRITE | Uses::COPY_SRC;
+        assert_eq!(buffer_types(upload, 0b01111, mask), 0b01000);
+        assert_eq!(
+            buffer_types(upload | Uses::COPY_DST, 0b10011, mask),
+            0b10000
+        );
+        assert_eq!(buffer_types(upload, 0b11111, mask), mask);
+        assert_eq!(buffer_types(upload, 0b00111, mask), 0b00111);
+        assert_eq!(buffer_types(upload, 0b00011, 0), 0b00011);
+    }
+
+    #[test]
+    fn device_consumers_and_readback_keep_their_types() {
+        let upload = Uses::MAP_WRITE | Uses::COPY_SRC;
+        for usage in [
+            Uses::MAP_READ | Uses::COPY_DST,
+            Uses::COPY_SRC,
+            Uses::MAP_WRITE,
+            upload | Uses::VERTEX,
+            upload | Uses::UNIFORM,
+            upload | Uses::MAP_READ,
+        ] {
+            assert_eq!(buffer_types(usage, 0b111, 0b010), 0b111);
         }
     }
 }

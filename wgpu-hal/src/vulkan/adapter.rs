@@ -3327,6 +3327,8 @@ impl super::Adapter {
             mem_allocator,
             desc_allocator: Mutex::new(desc_allocator),
             valid_ash_memory_types,
+            host_upload_types: super::memory::host_upload_types(memory_types)
+                & valid_ash_memory_types,
             dedicated_images: core::sync::atomic::AtomicU32::new(0),
             dedicated_image_budget: self.phd_capabilities.properties.limits.max_memory_allocation_count
                 / super::DEDICATED_IMAGE_SHARE_OF_ALLOCATIONS,
