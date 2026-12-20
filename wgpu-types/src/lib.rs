@@ -655,7 +655,8 @@ bitflags::bitflags! {
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
     pub struct PipelineStatisticsTypes : u8 {
         /// Amount of times the vertex shader is ran. Accounts for
-        /// the vertex cache when doing indexed rendering.
+        /// the vertex cache when doing indexed rendering. A query counting
+        /// it may not be active across a mesh shader draw.
         const VERTEX_SHADER_INVOCATIONS = 1 << 0;
         /// Amount of times the clipper is invoked. This
         /// is also the amount of triangles output by the vertex shader.
@@ -671,6 +672,14 @@ bitflags::bitflags! {
         /// Amount of times a compute shader is invoked. This will
         /// be equivalent to the dispatch count times the workgroup size.
         const COMPUTE_SHADER_INVOCATIONS = 1 << 4;
+        /// Amount of times a task shader is invoked: the task workgroups
+        /// run times their workgroup size. Requires
+        /// [`Features::EXPERIMENTAL_MESH_SHADER_QUERIES`].
+        const TASK_SHADER_INVOCATIONS = 1 << 5;
+        /// Amount of times a mesh shader is invoked: the mesh workgroups
+        /// run times their workgroup size. Requires
+        /// [`Features::EXPERIMENTAL_MESH_SHADER_QUERIES`].
+        const MESH_SHADER_INVOCATIONS = 1 << 6;
     }
 }
 

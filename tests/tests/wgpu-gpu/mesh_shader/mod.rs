@@ -21,6 +21,9 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
         MESH_SHADER_HINTS,
         MESH_PIPELINE_ASYNC,
+        MESH_SHADER_QUERIES,
+        MESH_SHADER_QUERIES_NEED_THE_FEATURE,
+        MESH_DRAW_REFUSES_VERTEX_STATISTICS,
     ]);
 }
 
@@ -591,7 +594,10 @@ pub static MESH_SHADER_HINTS: GpuTestConfiguration = GpuTestConfiguration::new()
         // VK_EXT_mesh_shader's required minimum of maxMeshOutputMemorySize.
         assert!(hints.max_mesh_output_memory_size >= 32 * 1024, "{hints:?}");
         assert!(hints.mesh_output_per_vertex_granularity >= 1, "{hints:?}");
-        assert!(hints.mesh_output_per_primitive_granularity >= 1, "{hints:?}");
+        assert!(
+            hints.mesh_output_per_primitive_granularity >= 1,
+            "{hints:?}"
+        );
     });
 
 /// `create_mesh_pipeline_async` resolves to a pipeline that draws, and a
@@ -677,5 +683,211 @@ pub static MESH_PIPELINE_ASYNC: GpuTestConfiguration = default_gpu_test_config(D
             error.message().contains("ms_no_such_entry"),
             "the error names the entry point: {}",
             error.message()
+        );
+    });
+
+/// A pipeline statistics query counts the task and mesh invocations a mesh
+/// draw ran: four task workgroups of one invocation each launch one mesh
+/// workgroup of one invocation each.
+#[apply(gpu_test!)]
+pub static MESH_SHADER_QUERIES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .features(
+                wgpu::Features::EXPERIMENTAL_MESH_SHADER
+                    | wgpu::Features::PIPELINE_STATISTICS_QUERY
+                    | wgpu::Features::EXPERIMENTAL_MESH_SHADER_QUERIES,
+            )
+            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values())
+            .skip(wgpu_test::FailureCase {
+                backends: None,
+                // Skip Mesa because LLVMPIPE has what is believed to be a driver bug
+                vendor: Some(0x10005),
+                adapter: None,
+                driver: None,
+                reasons: vec![],
+                behavior: wgpu_test::FailureBehavior::Ignore,
+            }),
+    )
+    .run_async(|ctx| async move {
+        let device = &ctx.device;
+        let (_depth_image, depth_view, depth_state) = create_depth(device);
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            task: Some(wgpu::TaskState {
+                module: &shader,
+                entry_point: Some("ts_main"),
+                compilation_options: Default::default(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &shader,
+                entry_point: Some("ms_main"),
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        let types = wgpu::PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS
+            | wgpu::PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS;
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::PipelineStatistics(types),
+            count: 1,
+        });
+        let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 2 * 8,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 2 * 8,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.begin_pipeline_statistics_query(&query_set, 0);
+            pass.draw_mesh_tasks(4, 1, 1);
+            pass.end_pipeline_statistics_query();
+        }
+        encoder.resolve_query_set(&query_set, 0..1, &resolve, 0);
+        encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 2 * 8);
+        ctx.queue.submit(Some(encoder.finish()));
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        ctx.async_poll(wgpu::PollType::wait_indefinitely())
+            .await
+            .unwrap();
+        let counts: [u64; 2] = bytemuck::pod_read_unaligned(
+            &readback
+                .slice(..)
+                .get_mapped_range()
+                .expect("the readback is mapped"),
+        );
+        assert_eq!(counts, [4, 4], "task and mesh invocations");
+    });
+
+/// A query counting task or mesh invocations is refused on a device without
+/// `EXPERIMENTAL_MESH_SHADER_QUERIES`.
+#[apply(gpu_test!)]
+pub static MESH_SHADER_QUERIES_NEED_THE_FEATURE: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(TestParameters::default().features(wgpu::Features::PIPELINE_STATISTICS_QUERY))
+    .run_sync(|ctx| {
+        for types in [
+            wgpu::PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS,
+            wgpu::PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS,
+        ] {
+            wgpu_test::fail(
+                &ctx.device,
+                || {
+                    ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+                        label: None,
+                        ty: wgpu::QueryType::PipelineStatistics(types),
+                        count: 1,
+                    })
+                },
+                Some("EXPERIMENTAL_MESH_SHADER_QUERIES"),
+            );
+        }
+    });
+
+/// A mesh draw is refused while a pipeline statistics query counting vertex
+/// shader invocations is active.
+#[apply(gpu_test!)]
+pub static MESH_DRAW_REFUSES_VERTEX_STATISTICS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .features(
+                wgpu::Features::EXPERIMENTAL_MESH_SHADER
+                    | wgpu::Features::PIPELINE_STATISTICS_QUERY,
+            )
+            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()),
+    )
+    .run_sync(|ctx| {
+        let device = &ctx.device;
+        let (_depth_image, depth_view, depth_state) = create_depth(device);
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: None,
+            layout: None,
+            task: None,
+            mesh: wgpu::MeshState {
+                module: &shader,
+                entry_point: Some("ms_no_ts"),
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: Default::default(),
+            depth_stencil: Some(depth_state),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::PipelineStatistics(
+                wgpu::PipelineStatisticsTypes::VERTEX_SHADER_INVOCATIONS,
+            ),
+            count: 1,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.begin_pipeline_statistics_query(&query_set, 0);
+            pass.draw_mesh_tasks(1, 1, 1);
+            pass.end_pipeline_statistics_query();
+        }
+        wgpu_test::fail(
+            device,
+            || encoder.finish(),
+            Some("VERTEX_SHADER_INVOCATIONS"),
         );
     });

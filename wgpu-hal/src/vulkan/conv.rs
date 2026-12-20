@@ -1116,6 +1116,12 @@ pub fn map_pipeline_statistics(
     if types.contains(Pst::COMPUTE_SHADER_INVOCATIONS) {
         flags |= vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS;
     }
+    if types.contains(Pst::TASK_SHADER_INVOCATIONS) {
+        flags |= vk::QueryPipelineStatisticFlags::TASK_SHADER_INVOCATIONS_EXT;
+    }
+    if types.contains(Pst::MESH_SHADER_INVOCATIONS) {
+        flags |= vk::QueryPipelineStatisticFlags::MESH_SHADER_INVOCATIONS_EXT;
+    }
     flags
 }
 

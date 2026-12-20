@@ -5746,8 +5746,14 @@ impl Device {
             wgt::QueryType::Timestamp => {
                 self.require_features(wgt::Features::TIMESTAMP_QUERY)?;
             }
-            wgt::QueryType::PipelineStatistics(..) => {
+            wgt::QueryType::PipelineStatistics(types) => {
                 self.require_features(wgt::Features::PIPELINE_STATISTICS_QUERY)?;
+                if types.intersects(
+                    wgt::PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS
+                        | wgt::PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS,
+                ) {
+                    self.require_features(wgt::Features::EXPERIMENTAL_MESH_SHADER_QUERIES)?;
+                }
             }
         }
 
