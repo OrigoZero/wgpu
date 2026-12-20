@@ -1090,6 +1090,11 @@ impl crate::Device for super::Device {
             (false, false) => gpu_allocator::MemoryLocation::GpuOnly,
         };
 
+        requirements.memory_type_bits = super::memory::buffer_types(
+            desc.usage,
+            requirements.memory_type_bits,
+            self.host_upload_types,
+        );
         self.error_if_would_oom_on_resource_allocation(location, &requirements)
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };

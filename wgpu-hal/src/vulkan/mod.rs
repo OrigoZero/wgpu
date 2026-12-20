@@ -739,6 +739,7 @@ pub struct Device {
     mem_allocator: MemoryAllocators,
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,
+    host_upload_types: u32,
     /// How many images hold device memory of their own now, and how many may.
     dedicated_images: core::sync::atomic::AtomicU32,
     dedicated_image_budget: u32,
