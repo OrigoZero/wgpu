@@ -1095,6 +1095,22 @@ features! {
         #[name("wgpu-mesh-shader-points")]
         const EXPERIMENTAL_MESH_SHADER_POINTS = 1 << 55;
 
+        /// Allows pipeline statistics queries to count task and mesh shader
+        /// invocations ([`PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS`] and
+        /// [`PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS`]). Making use of this
+        /// feature also requires enabling `Features::EXPERIMENTAL_MESH_SHADER` and
+        /// `Features::PIPELINE_STATISTICS_QUERY`.
+        ///
+        /// Supported platforms
+        /// - Vulkan (with `meshShaderQueries` of VK_EXT_mesh_shader)
+        ///
+        /// This is a native only feature.
+        ///
+        /// [`PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS`]: super::PipelineStatisticsTypes::TASK_SHADER_INVOCATIONS
+        /// [`PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS`]: super::PipelineStatisticsTypes::MESH_SHADER_INVOCATIONS
+        #[name("wgpu-mesh-shader-queries")]
+        const EXPERIMENTAL_MESH_SHADER_QUERIES = 1 << 35;
+
         /// Enables creating texture arrays that are also multisampled.
         ///
         /// Without this feature, you cannot create a texture that has both a `sample_count` higher
@@ -1616,6 +1632,7 @@ impl Features {
                 FeaturesWGPU::EXPERIMENTAL_MESH_SHADER.bits()
                     | FeaturesWGPU::EXPERIMENTAL_MESH_SHADER_MULTIVIEW.bits()
                     | FeaturesWGPU::EXPERIMENTAL_MESH_SHADER_POINTS.bits()
+                    | FeaturesWGPU::EXPERIMENTAL_MESH_SHADER_QUERIES.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_QUERY.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN.bits()
                     | FeaturesWGPU::EXPERIMENTAL_COOPERATIVE_MATRIX.bits()

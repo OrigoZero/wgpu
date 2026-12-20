@@ -79,6 +79,8 @@ pub enum DrawError {
     },
     #[error("The number of bind groups + vertex buffers {given} exceeds the limit {limit}")]
     TooManyBindGroupsPlusVertexBuffers { given: u32, limit: u32 },
+    #[error("A mesh shader draw cannot run while a pipeline statistics query counting `VERTEX_SHADER_INVOCATIONS` is active")]
+    VertexStatisticsInMeshDraw,
 }
 
 impl WebGpuError for DrawError {

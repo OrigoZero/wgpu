@@ -702,6 +702,17 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
                     wanted_mesh_pipeline: !pipeline.is_mesh,
                 });
             }
+            // Vulkan's mesh draws count no vertex stage
+            // (VUID-vkCmdDrawMeshTasksEXT-pipelineStatistics-07076).
+            if family == DrawCommandFamily::DrawMeshTasks {
+                if let Some((query_set, _)) = &self.active_pipeline_statistics_query {
+                    if let wgt::QueryType::PipelineStatistics(types) = query_set.desc.ty {
+                        if types.contains(wgt::PipelineStatisticsTypes::VERTEX_SHADER_INVOCATIONS) {
+                            return Err(DrawError::VertexStatisticsInMeshDraw);
+                        }
+                    }
+                }
+            }
             if !self
                 .pass
                 .immediate_state

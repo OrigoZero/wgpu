@@ -674,7 +674,11 @@ impl PhysicalDeviceFeatures {
                     vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
                         .mesh_shader(needed)
                         .task_shader(needed)
-                        .multiview_mesh_shader(multiview_needed),
+                        .multiview_mesh_shader(multiview_needed)
+                        .mesh_shader_queries(
+                            requested_features
+                                .contains(wgt::Features::EXPERIMENTAL_MESH_SHADER_QUERIES),
+                        ),
                 )
             } else {
                 None
@@ -1190,6 +1194,10 @@ impl PhysicalDeviceFeatures {
             features.set(
                 F::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
                 mesh_shader.multiview_mesh_shader != 0,
+            );
+            features.set(
+                F::EXPERIMENTAL_MESH_SHADER_QUERIES,
+                mesh_shader.mesh_shader_queries != 0 && self.core.pipeline_statistics_query != 0,
             );
         }
 
