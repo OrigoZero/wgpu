@@ -1988,6 +1988,12 @@ impl Queue {
         profiling::scope!("Queue::submit");
         api_log!("Queue::submit");
 
+        // The commands of a refused submission give their staging and scratch
+        // buffers back to the device's pools, so they are held out here, which
+        // is dropped after the locks the submission holds.
+        let mut baked_command_buffers = Vec::with_capacity(command_buffers.len());
+        let mut refused_commands = Vec::new();
+
         let snatch_guard = self.device.snatchable_lock.read();
         let mut submission = self
             .allocate_submission(snatch_guard)
@@ -2002,7 +2008,6 @@ impl Queue {
 
         let res = 'error: {
             let mut used_surface_textures = track::TextureUsageScope::default();
-            let mut baked_command_buffers = Vec::with_capacity(command_buffers.len());
 
             if !command_buffers.is_empty() {
                 profiling::scope!("prepare");
@@ -2026,6 +2031,7 @@ impl Queue {
                     let mut cmd_buf_data = command_buffer.take_finished();
 
                     if first_error.is_some() {
+                        refused_commands.extend(cmd_buf_data);
                         continue;
                     }
 
@@ -2054,6 +2060,7 @@ impl Queue {
                                     err.to_string(),
                                 );
                                 first_error.get_or_insert(err);
+                                refused_commands.push(cmd_buf_data);
                                 continue;
                             }
 
@@ -2104,7 +2111,7 @@ impl Queue {
                 // Note: locking the trackers has to be done after the storages
                 let mut trackers = self.device.trackers.lock();
 
-                for mut baked in baked_command_buffers {
+                for mut baked in baked_command_buffers.drain(..) {
                     profiling::scope!("process baked commands");
 
                     if let Err(e) = baked
