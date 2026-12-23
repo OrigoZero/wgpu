@@ -6,9 +6,10 @@ use wgt::{math::align_to, BufferUsages, BufferUses, Features};
 use crate::{
     command::encoder::EncodingState,
     ray_tracing::{
-        AsAction, AsBuild, BlasBuilt, GeometryShape, TlasBuild, ValidateAsActionsError,
+        AsAction, AsBuild, BlasBuilt, GeometryShape, RebuildRequests, TlasBuild,
+        ValidateAsActionsError,
     },
-    resource::{Buffer, InvalidResourceError},
+    resource::{Buffer, InvalidResourceError, TlasIntersectionType},
     tlas_instances::{Instance, InstanceCopy},
 };
 use crate::{command::EncoderStateError, device::resource::CommandIndices};
@@ -49,13 +50,92 @@ struct TlasStore<'a> {
 }
 
 /// Whether a build of a structure whose update mode is `update_mode` may
-/// update it. The caller's request for a rebuild is taken here.
+/// update it, and how many of the caller's requests for a rebuild it answers.
 fn prefers_update(
     update_mode: wgt::AccelerationStructureUpdateMode,
-    rebuild_requested: &core::sync::atomic::AtomicBool,
-) -> bool {
-    let rebuild = rebuild_requested.swap(false, core::sync::atomic::Ordering::Relaxed);
-    update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate && !rebuild
+    rebuild_requests: &RebuildRequests,
+) -> (bool, u32) {
+    let (rebuild, answers) = rebuild_requests.standing();
+    let update = update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate && !rebuild;
+    (update, answers)
+}
+
+/// A BLAS as it stood before the build a submission carries.
+#[derive(Debug)]
+struct BlasBefore {
+    blas: Arc<Blas>,
+    built_index: Option<NonZeroU64>,
+    submitted: Option<Arc<[GeometryShape]>>,
+    submitted_encode: u64,
+    rebuilds: u32,
+}
+
+/// A TLAS as it stood before the build a submission carries.
+#[derive(Debug)]
+struct TlasBefore {
+    tlas: Arc<Tlas>,
+    built_index: Option<NonZeroU64>,
+    dependencies: Arc<[Arc<Blas>]>,
+    max_intersection_index: Option<u32>,
+    required_intersection_types: Vec<TlasIntersectionType>,
+    instances: crate::tlas_instances::BeforeSubmit,
+    rebuilds: u32,
+}
+
+/// The structures the command buffers of one submission build, as they stood
+/// before it.
+///
+/// A command buffer is checked against the structures the ones before it in
+/// the submission build, so each is marked built as its command buffer is
+/// checked. A submission is refused whole, for any of its command buffers:
+/// [`Self::refuse`] then leaves every structure as it was, and a submission
+/// whose command buffers all passed keeps the marks ([`Self::accept`]).
+#[derive(Debug, Default)]
+pub(crate) struct AsSubmission {
+    blas_s: Vec<BlasBefore>,
+    tlas_s: Vec<TlasBefore>,
+    last_blas_build_command_index: Option<u64>,
+}
+
+impl AsSubmission {
+    /// Every command buffer passed: a compacted size read of a structure the
+    /// submission builds is of the build before, and is asked for again.
+    pub(crate) fn accept(&mut self) {
+        for before in self.blas_s.drain(..) {
+            // A prepare still waiting for its size ends here, before it maps
+            // its buffer.
+            *before.blas.compacted_state.lock() = BlasCompactState::Idle;
+        }
+        self.tlas_s.clear();
+        self.last_blas_build_command_index = None;
+    }
+
+    /// The submission is refused: every structure it was to build is as it was
+    /// before, the latest build undone first.
+    pub(crate) fn refuse(&mut self, command_indices: &mut CommandIndices) {
+        for before in self.tlas_s.drain(..).rev() {
+            let tlas = before.tlas;
+            tlas.instances.lock().refused(before.instances);
+            *tlas.built_index.write() = before.built_index;
+            *tlas.dependencies.write() = before.dependencies;
+            *tlas.max_intersection_index.write() = before.max_intersection_index;
+            *tlas.required_intersection_types.write() = before.required_intersection_types;
+            tlas.rebuild_requests.restore(before.rebuilds);
+        }
+        for before in self.blas_s.drain(..).rev() {
+            let blas = before.blas;
+            {
+                let mut build_state = blas.build_state.lock();
+                build_state.submitted = before.submitted;
+                build_state.submitted_encode = before.submitted_encode;
+            }
+            *blas.built_index.write() = before.built_index;
+            blas.rebuild_requests.restore(before.rebuilds);
+        }
+        if let Some(index) = self.last_blas_build_command_index.take() {
+            command_indices.last_blas_build_command_index = index;
+        }
+    }
 }
 
 impl super::CommandEncoder {
@@ -83,6 +163,8 @@ impl super::CommandEncoder {
                         blas,
                         shape: None,
                         updated: false,
+                        encode_index: 0,
+                        rebuilds: 0,
                     });
                 }
 
@@ -100,6 +182,7 @@ impl super::CommandEncoder {
                         wrote_whole: false,
                         encode_index: 0,
                         held_at_indices: 0,
+                        rebuilds: 0,
                     });
                 }
 
@@ -292,7 +375,7 @@ pub(crate) fn build_acceleration_structures(
             }
         }
 
-        let prefer_update = prefers_update(tlas.update_mode, &tlas.rebuild_requested);
+        let (prefer_update, rebuilds) = prefers_update(tlas.update_mode, &tlas.rebuild_requests);
         let mut instances = tlas.instances.lock();
         for (index, instance) in core::mem::take(&mut package.instances) {
             match instance {
@@ -379,6 +462,7 @@ pub(crate) fn build_acceleration_structures(
             wrote_whole: upload.whole,
             encode_index,
             held_at_indices: upload.held_at_indices,
+            rebuilds,
         });
 
         // What the build reads of the instance buffer and the copies do not
@@ -594,10 +678,14 @@ pub(crate) fn build_acceleration_structures(
 }
 
 impl CommandBufferMutable {
+    /// Checks the structures the command buffer builds and reads, and marks
+    /// the ones it builds as built, stating in `submission` how each stood
+    /// before.
     pub(crate) fn validate_acceleration_structure_actions(
         &self,
         snatch_guard: &SnatchGuard,
         command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
+        submission: &mut AsSubmission,
     ) -> Result<(), ValidateAsActionsError> {
         profiling::scope!("CommandEncoder::[submission]::validate_as_actions");
         for action in &self.as_actions {
@@ -610,36 +698,50 @@ impl CommandBufferMutable {
 
                     command_index_guard.next_acceleration_structure_build_command_index += 1;
                     if !build.blas_s_built.is_empty() {
-                        command_index_guard.last_blas_build_command_index = build_command_index.get();
+                        submission
+                            .last_blas_build_command_index
+                            .get_or_insert(command_index_guard.last_blas_build_command_index);
+                        command_index_guard.last_blas_build_command_index =
+                            build_command_index.get();
                     }
                     for BlasBuilt {
                         blas,
                         shape,
                         updated,
+                        encode_index,
+                        rebuilds,
                     } in build.blas_s_built.iter()
                     {
-                        {
+                        // A structure made by a compaction is refused as a
+                        // build's destination when the build is encoded.
+                        debug_assert!(!matches!(
+                            *blas.compacted_state.lock(),
+                            BlasCompactState::Compacted
+                        ));
+                        let (submitted, submitted_encode) = {
                             let mut build_state = blas.build_state.lock();
                             if *updated && build_state.submitted.as_deref() != shape.as_deref() {
                                 return Err(ValidateAsActionsError::UpdateSourceMismatch(
                                     blas.error_ident(),
                                 ));
                             }
-                            build_state.submitted = shape.clone();
+                            let submitted =
+                                core::mem::replace(&mut build_state.submitted, shape.clone());
                             if shape.is_none() {
                                 build_state.encoded = None;
                             }
-                        }
-                        let mut state_lock = blas.compacted_state.lock();
-                        *state_lock = match *state_lock {
-                            BlasCompactState::Compacted => {
-                                unreachable!("Should be validated out in build.")
-                            }
-                            // Reset the compacted state to idle. This means any prepares, before mapping their
-                            // internal buffer, will terminate.
-                            _ => BlasCompactState::Idle,
+                            let submitted_encode = build_state.submitted_encode;
+                            build_state.submitted_encode = submitted_encode.max(*encode_index);
+                            (submitted, submitted_encode)
                         };
-                        *blas.built_index.write() = Some(build_command_index);
+                        let built_index = blas.built_index.write().replace(build_command_index);
+                        submission.blas_s.push(BlasBefore {
+                            blas: blas.clone(),
+                            built_index,
+                            submitted,
+                            submitted_encode,
+                            rebuilds: blas.rebuild_requests.answer(*rebuilds),
+                        });
                     }
 
                     for tlas_build in build.tlas_s_built.iter() {
@@ -662,8 +764,9 @@ impl CommandBufferMutable {
                                 }
                             }
                         }
-                        {
+                        let instances = {
                             let mut instances = tlas_build.tlas.instances.lock();
+                            let before = instances.before_submit();
                             if tlas_build.shape.is_none() {
                                 instances.marked_built();
                             } else if !instances.submitted(tlas_build.into()) {
@@ -671,13 +774,32 @@ impl CommandBufferMutable {
                                     tlas_build.tlas.error_ident(),
                                 ));
                             }
-                        }
-                        *tlas_build.tlas.built_index.write() = Some(build_command_index);
-                        *tlas_build.tlas.dependencies.write() = tlas_build.dependencies.clone();
-                        *tlas_build.tlas.max_intersection_index.write() =
-                            tlas_build.max_intersection_idx;
-                        *tlas_build.tlas.required_intersection_types.write() =
-                            tlas_build.required_intersection_types.clone();
+                            before
+                        };
+                        // Each lock is let go of before the next is taken.
+                        let tlas = &tlas_build.tlas;
+                        let built_index = tlas.built_index.write().replace(build_command_index);
+                        let dependencies = core::mem::replace(
+                            &mut *tlas.dependencies.write(),
+                            tlas_build.dependencies.clone(),
+                        );
+                        let max_intersection_index = core::mem::replace(
+                            &mut *tlas.max_intersection_index.write(),
+                            tlas_build.max_intersection_idx,
+                        );
+                        let required_intersection_types = core::mem::replace(
+                            &mut *tlas.required_intersection_types.write(),
+                            tlas_build.required_intersection_types.clone(),
+                        );
+                        submission.tlas_s.push(TlasBefore {
+                            tlas: tlas.clone(),
+                            built_index,
+                            dependencies,
+                            max_intersection_index,
+                            required_intersection_types,
+                            instances,
+                            rebuilds: tlas.rebuild_requests.answer(tlas_build.rebuilds),
+                        });
                     }
                 }
                 AsAction::BindTlas(tlas) => {
@@ -1312,14 +1434,15 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
         }
 
         let shape: Arc<[GeometryShape]> = shape.into();
-        let prefer_update = prefers_update(blas.update_mode, &blas.rebuild_requested);
-        let update = {
+        let (prefer_update, rebuilds) = prefers_update(blas.update_mode, &blas.rebuild_requests);
+        let (update, encode_index) = {
             let mut build_state = blas.build_state.lock();
             let update = prefer_update
                 && build_state.submitted.as_deref() == Some(&*shape)
                 && build_state.encoded.as_deref() == Some(&*shape);
             build_state.encoded = Some(shape.clone());
-            update
+            build_state.encode_count += 1;
+            (update, build_state.encode_count)
         };
         let store = blas_storage.last_mut().unwrap();
         store.update = update;
@@ -1336,6 +1459,8 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
             blas: blas.clone(),
             shape: Some(shape),
             updated: update,
+            encode_index,
+            rebuilds,
         });
     }
     Ok(())

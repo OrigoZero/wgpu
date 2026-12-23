@@ -2188,6 +2188,10 @@ impl dispatch::BlasInterface for CoreBlas {
         self.wgpu_blas.request_rebuild();
     }
 
+    fn has_unsubmitted_build(&self) -> bool {
+        self.wgpu_blas.has_unsubmitted_build()
+    }
+
     fn sizes(&self) -> wgt::AccelerationStructureSizes {
         self.wgpu_blas.sizes()
     }
@@ -2196,6 +2200,10 @@ impl dispatch::BlasInterface for CoreBlas {
 impl dispatch::TlasInterface for CoreTlas {
     fn request_rebuild(&self) {
         self.wgpu_tlas.request_rebuild();
+    }
+
+    fn has_unsubmitted_build(&self) -> bool {
+        self.wgpu_tlas.has_unsubmitted_build()
     }
 
     fn sizes(&self) -> wgt::AccelerationStructureSizes {

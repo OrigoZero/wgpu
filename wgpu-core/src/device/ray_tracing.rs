@@ -251,7 +251,7 @@ impl Device {
             compaction_buffer,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
             build_state: Mutex::new(rank::BLAS_BUILD_STATE, Default::default()),
-            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
+            rebuild_requests: Default::default(),
         }))
     }
 
@@ -372,7 +372,7 @@ impl Device {
                     TLAS_INSTANCE_TRANSFORM_BYTES,
                 ),
             ),
-            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
+            rebuild_requests: Default::default(),
             label: desc.label.to_string(),
             max_instance_count: desc.max_instances,
             tracking_data: TrackingData::new(self.tracker_indices.tlas_s.clone()),

@@ -6,6 +6,7 @@
 // - ([non performance] extract function in build (rust function extraction with guards is a pain))
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "serde")]
 use macro_rules_attribute::apply;
@@ -388,6 +389,10 @@ pub(crate) struct BlasBuilt {
     /// `None` for a structure marked built without a build.
     pub shape: Option<Arc<[GeometryShape]>>,
     pub updated: bool,
+    /// Which of the BLAS's encoded builds this is.
+    pub encode_index: u64,
+    /// How many requests for a rebuild the build answers.
+    pub rebuilds: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -411,6 +416,39 @@ pub(crate) struct TlasBuild {
     /// How far from index 0 the instance buffer holds every instance at its
     /// index once the build ran (0 for a buffer written packed).
     pub held_at_indices: u32,
+    /// How many requests for a rebuild the build answers.
+    pub rebuilds: u32,
+}
+
+/// The requests a structure was given to be rebuilt rather than updated, and
+/// how many of them a submitted build answered. A request stands until the
+/// submission that carries a build recorded after it is accepted.
+#[derive(Debug, Default)]
+pub(crate) struct RebuildRequests {
+    asked: AtomicU32,
+    answered: AtomicU32,
+}
+
+impl RebuildRequests {
+    pub(crate) fn ask(&self) {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether a request stands, and how many a build recorded now answers.
+    pub(crate) fn standing(&self) -> (bool, u32) {
+        let asked = self.asked.load(Ordering::Relaxed);
+        (asked != self.answered.load(Ordering::Relaxed), asked)
+    }
+
+    /// A build that answers `requests` of them was submitted. Returns how many
+    /// were answered before it, which [`Self::restore`] takes back.
+    pub(crate) fn answer(&self, requests: u32) -> u32 {
+        self.answered.fetch_max(requests, Ordering::Relaxed)
+    }
+
+    pub(crate) fn restore(&self, answered: u32) {
+        self.answered.store(answered, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -580,6 +618,13 @@ pub enum CompactBlasError {
 
     #[error("BLAS was not prepared for compaction")]
     BlasNotReady,
+
+    #[error("The compacted size of {blas} reads as {compacted} bytes, for a structure of {built}")]
+    CompactedSizeOutOfRange {
+        blas: ResourceErrorIdent,
+        compacted: wgt::BufferAddress,
+        built: wgt::BufferAddress,
+    },
 }
 
 impl WebGpuError for CompactBlasError {
@@ -591,6 +636,7 @@ impl WebGpuError for CompactBlasError {
             Self::DestroyedResource(e) => e.webgpu_error_type(),
             Self::MissingFeatures(e) => e.webgpu_error_type(),
             Self::BlasNotReady => ErrorType::Validation,
+            Self::CompactedSizeOutOfRange { .. } => ErrorType::Validation,
         }
     }
 }

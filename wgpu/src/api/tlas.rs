@@ -165,6 +165,15 @@ impl Tlas {
         self.inner.request_rebuild();
     }
 
+    /// Whether the last build encoded for this TLAS is one no accepted
+    /// submission carried: its commands were not submitted yet, were dropped,
+    /// or were part of a submission that was refused. A submission is refused
+    /// whole, so the TLAS then holds what the last build that was submitted
+    /// left in it, and is unbuilt if none was.
+    pub fn has_unsubmitted_build(&self) -> bool {
+        self.inner.has_unsubmitted_build()
+    }
+
     /// The buffer the TLAS's builds read its instances from, instance `i` at
     /// byte `i * instance_stride()`, which a compute pass may bind as storage
     /// to write the transforms of the instances whose transform is written on

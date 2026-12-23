@@ -15,6 +15,8 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         BLAS_COMPACTION_WITHOUT_FLAGS,
         UNPREPARED_BLAS_COMPACTION,
         BLAS_COMPACTION,
+        REFUSED_SUBMIT_BUILDS_NOTHING,
+        REFUSED_TLAS_BUILD_BUILDS_NOTHING,
         OUT_OF_ORDER_AS_BUILD,
         OUT_OF_ORDER_AS_BUILD_USE,
         EMPTY_BUILD,
@@ -208,6 +210,122 @@ fn blas_compaction(ctx: TestingContext) {
 
     fail_encoder.build_acceleration_structures([&build_entry], []);
     fail(&ctx.device, || fail_encoder.finish(), None);
+}
+
+/// A submission is refused whole: a structure whose build it carried is as
+/// unbuilt as it was before, whichever of its command buffers it was refused
+/// for. Its compacted size was never written and nothing may be placed over it.
+#[apply(gpu_test!)]
+static REFUSED_SUBMIT_BUILDS_NOTHING: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .test_features_limits()
+            .limits(acceleration_structure_limits())
+            .features(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+    )
+    .run_sync(refused_submit_builds_nothing);
+
+fn refused_submit_builds_nothing(ctx: TestingContext) {
+    let as_ctx = AsBuildContext::new(
+        &ctx,
+        AccelerationStructureFlags::ALLOW_COMPACTION,
+        AccelerationStructureFlags::empty(),
+    );
+    let encoder = || {
+        ctx.device
+            .create_command_encoder(&CommandEncoderDescriptor::default())
+    };
+
+    // A command buffer the queue refuses: it copies out of a destroyed buffer.
+    let doomed = ctx.device.create_buffer(&BufferDescriptor {
+        label: Some("doomed"),
+        size: 16,
+        usage: BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut build = encoder();
+    build.build_acceleration_structures([&as_ctx.blas_build_entry()], [&as_ctx.tlas]);
+    let mut refused = encoder();
+    refused.clear_buffer(&doomed, 0, None);
+    let commands = [build.finish(), refused.finish()];
+    doomed.destroy();
+    fail(&ctx.device, || ctx.queue.submit(commands), None);
+
+    fail(
+        &ctx.device,
+        || as_ctx.blas.prepare_compaction_async(|_| {}),
+        Some("not yet built"),
+    );
+    let mut place = encoder();
+    place.build_acceleration_structures([], [&as_ctx.tlas]);
+    fail(
+        &ctx.device,
+        || ctx.queue.submit([place.finish()]),
+        Some("used before it is built"),
+    );
+
+    assert!(as_ctx.blas.has_unsubmitted_build());
+    assert!(as_ctx.tlas.has_unsubmitted_build());
+
+    // The builds recorded again and submitted are built.
+    let mut again = encoder();
+    again.build_acceleration_structures([&as_ctx.blas_build_entry()], [&as_ctx.tlas]);
+    ctx.queue.submit([again.finish()]);
+    assert!(!as_ctx.blas.has_unsubmitted_build());
+    assert!(!as_ctx.tlas.has_unsubmitted_build());
+    as_ctx.blas.prepare_compaction_async(|res| res.unwrap());
+    ctx.device
+        .poll(wgpu_types::PollType::wait_indefinitely())
+        .unwrap();
+    assert!(as_ctx.blas.ready_for_compaction());
+    let full = as_ctx.blas.sizes().size;
+    let compacted = ctx.queue.compact_blas(&as_ctx.blas).sizes().size;
+    assert!(
+        compacted > 0 && compacted <= full,
+        "{full} bytes compacted to {compacted}"
+    );
+}
+
+/// The structures a build command builds beside a TLAS it is refused for are
+/// left as they were: the one the TLAS places unbuilt, and the one built in
+/// the same command.
+#[apply(gpu_test!)]
+static REFUSED_TLAS_BUILD_BUILDS_NOTHING: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .test_features_limits()
+            .limits(acceleration_structure_limits())
+            .features(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+    )
+    .run_sync(refused_tlas_build_builds_nothing);
+
+fn refused_tlas_build_builds_nothing(ctx: TestingContext) {
+    let unbuilt = AsBuildContext::new(
+        &ctx,
+        AccelerationStructureFlags::ALLOW_COMPACTION,
+        AccelerationStructureFlags::empty(),
+    );
+    let beside = AsBuildContext::new(
+        &ctx,
+        AccelerationStructureFlags::ALLOW_COMPACTION,
+        AccelerationStructureFlags::empty(),
+    );
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&CommandEncoderDescriptor::default());
+    encoder.build_acceleration_structures([&beside.blas_build_entry()], [&unbuilt.tlas]);
+    fail(
+        &ctx.device,
+        || ctx.queue.submit([encoder.finish()]),
+        Some("used before it is built"),
+    );
+    for blas in [&beside.blas, &unbuilt.blas] {
+        fail(
+            &ctx.device,
+            || blas.prepare_compaction_async(|_| {}),
+            Some("not yet built"),
+        );
+    }
 }
 
 #[apply(gpu_test!)]

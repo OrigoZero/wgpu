@@ -102,6 +102,8 @@ use crate::lock::{rank, Mutex};
 use crate::snatch::SnatchGuard;
 
 use crate::init_tracker::BufferInitTrackerAction;
+pub(crate) use ray_tracing::AsSubmission;
+
 use crate::ray_tracing::{AsAction, BuildAccelerationStructureError};
 use crate::resource::{
     DestroyedResourceError, InvalidOrDestroyedResourceError, InvalidResourceError, Labeled,

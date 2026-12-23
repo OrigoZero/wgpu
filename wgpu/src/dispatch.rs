@@ -372,10 +372,12 @@ pub trait BlasInterface: CommonTraits {
     fn prepare_compact_async(&self, callback: BlasCompactCallback);
     fn ready_for_compaction(&self) -> bool;
     fn request_rebuild(&self);
+    fn has_unsubmitted_build(&self) -> bool;
     fn sizes(&self) -> crate::AccelerationStructureSizes;
 }
 pub trait TlasInterface: CommonTraits {
     fn request_rebuild(&self);
+    fn has_unsubmitted_build(&self) -> bool;
     fn sizes(&self) -> crate::AccelerationStructureSizes;
     /// The buffer the TLAS's builds read its instances from, and how many
     /// bytes apart it holds them: `None` where the backend binds none.

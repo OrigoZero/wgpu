@@ -138,6 +138,15 @@ pub(crate) struct TlasInstances<B = Blas, I = TlasIntersectionType> {
     submitted_encode: u64,
 }
 
+/// What a submitted build changed of what the TLAS's builds are decided by,
+/// as it stood before that build.
+#[derive(Debug)]
+pub(crate) struct BeforeSubmit {
+    submitted: Option<TlasShape>,
+    submitted_encode: u64,
+    held_at_indices: u32,
+}
+
 impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
     /// The instances of a TLAS holding at most `max_instances`, each
     /// `stride` bytes, the first `transform_bytes` of which hold its
@@ -454,6 +463,32 @@ impl<B, I: Copy + Eq + Hash> TlasInstances<B, I> {
         true
     }
 
+    /// What [`Self::refused`] puts back, read before the build is
+    /// [`Self::submitted`].
+    pub(crate) fn before_submit(&self) -> BeforeSubmit {
+        BeforeSubmit {
+            submitted: self.submitted,
+            submitted_encode: self.submitted_encode,
+            held_at_indices: self.held_at_indices,
+        }
+    }
+
+    /// The submission a build was [`Self::submitted`] with was refused, so
+    /// nothing it wrote is in the instance buffer: the TLAS stands as it did
+    /// before that build, and the next build writes the whole buffer, since
+    /// the instances the build wrote are no longer marked as changed.
+    pub(crate) fn refused(&mut self, before: BeforeSubmit) {
+        self.submitted = before.submitted;
+        self.submitted_encode = before.submitted_encode;
+        self.held_at_indices = before.held_at_indices;
+        self.whole_since = Some(self.encode_count);
+    }
+
+    /// Whether the last encoded build is one no accepted submission carried.
+    pub(crate) fn has_unsubmitted_build(&self) -> bool {
+        self.encode_count != self.submitted_encode
+    }
+
     /// A build was marked done without the instances: the instance buffer
     /// holds what the caller wrote, so the next build writes it whole.
     pub(crate) fn marked_built(&mut self) {
@@ -515,6 +550,39 @@ mod tests {
             held_at_indices: upload.held_at_indices,
         }));
         (upload, update)
+    }
+
+    /// A build encoded and refused with its submission wrote nothing: the next
+    /// writes every instance, whichever build was encoded in between, and
+    /// updates nothing the refused one was to build.
+    #[test]
+    fn a_refused_build_is_written_again_whole() {
+        let blas = Arc::new(0u32);
+        let mut t = TlasInstances::<u32, u8>::new(8, 4, 0);
+        for i in 0..6 {
+            t.set(i, inst(&blas, &bytes(i as u8)));
+        }
+        let refuse = |t: &mut TlasInstances<u32, u8>| {
+            let before = t.before_submit();
+            let built = build(t, true);
+            t.refused(before);
+            built
+        };
+        refuse(&mut t);
+        assert!(t.has_unsubmitted_build());
+        let (first, update) = build(&mut t, true);
+        assert!(!update, "nothing was built to update");
+        assert_eq!(first.bytes.len(), 24, "the buffer holds nothing yet");
+        assert!(!t.has_unsubmitted_build());
+
+        t.set(2, inst(&blas, &bytes(9)));
+        let (changed, _) = refuse(&mut t);
+        assert_eq!(changed.bytes, bytes(9), "one instance changed");
+        let (again, update) = build(&mut t, true);
+        assert!(update, "the structure is still the first build's");
+        assert_eq!(&again.bytes[8..12], &bytes(9));
+        let (idle, _) = build(&mut t, true);
+        assert!(idle.bytes.is_empty(), "the buffer holds every instance");
     }
 
     #[test]
