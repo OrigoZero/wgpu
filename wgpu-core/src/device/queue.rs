@@ -25,7 +25,7 @@ use crate::{
     api_log,
     command::{
         validate_linear_texture_data, validate_texture_buffer_copy,
-        validate_texture_copy_dst_format, validate_texture_copy_range, ClearError,
+        validate_texture_copy_dst_format, validate_texture_copy_range, AsSubmission, ClearError,
         CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide,
         TransferError,
     },
@@ -1993,6 +1993,7 @@ impl Queue {
         // is dropped after the locks the submission holds.
         let mut baked_command_buffers = Vec::with_capacity(command_buffers.len());
         let mut refused_commands = Vec::new();
+        let mut as_submission = AsSubmission::default();
 
         let snatch_guard = self.device.snatchable_lock.read();
         let mut submission = self
@@ -2051,6 +2052,7 @@ impl Queue {
                                 &mut submission.surface_textures,
                                 &mut used_surface_textures,
                                 &mut submission.command_index_guard,
+                                &mut as_submission,
                             );
                             if let Err(err) = res {
                                 #[cfg(feature = "trace")]
@@ -2091,8 +2093,10 @@ impl Queue {
                 }
 
                 if let Some(first_error) = first_error {
+                    as_submission.refuse(&mut submission.command_index_guard);
                     break 'error Err(first_error);
                 }
+                as_submission.accept();
 
                 // At this point we have validated all the command buffers, and we start
                 // making updates to global state. If we fail between here and successful
@@ -2575,6 +2579,16 @@ impl Queue {
         let BlasCompactState::Ready { size } = *blas.compacted_state.lock() else {
             return Err(CompactBlasError::BlasNotReady);
         };
+        // The structure is made at the size the device wrote, so a size no
+        // compaction of this structure has would be asked of the device whole.
+        let built = blas.size_info.acceleration_structure_size;
+        if size == 0 || size > built {
+            return Err(CompactBlasError::CompactedSizeOutOfRange {
+                blas: blas.error_ident(),
+                compacted: size,
+                built,
+            });
+        }
 
         let mut size_info = blas.size_info;
         size_info.acceleration_structure_size = size;
@@ -2634,7 +2648,7 @@ impl Queue {
             compaction_buffer: None,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Compacted),
             build_state: Mutex::new(rank::BLAS_BUILD_STATE, Default::default()),
-            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
+            rebuild_requests: Default::default(),
         });
 
         pending_writes.insert_blas(blas);
@@ -2658,6 +2672,7 @@ fn validate_command_buffer(
     surface_textures: &mut FastHashMap<*const Texture, Arc<Texture>>,
     used_surface_textures: &mut track::TextureUsageScope,
     command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
+    as_submission: &mut AsSubmission,
 ) -> Result<(), QueueSubmitError> {
     command_buffer.same_device_as(queue)?;
 
@@ -2713,9 +2728,11 @@ fn validate_command_buffer(
             }
         }
 
-        if let Err(e) =
-            cmd_buf_data.validate_acceleration_structure_actions(snatch_guard, command_index_guard)
-        {
+        if let Err(e) = cmd_buf_data.validate_acceleration_structure_actions(
+            snatch_guard,
+            command_index_guard,
+            as_submission,
+        ) {
             return Err(e.into());
         }
     }

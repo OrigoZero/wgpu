@@ -310,6 +310,15 @@ impl Blas {
         self.inner.request_rebuild();
     }
 
+    /// Whether the last build encoded for this BLAS is one no accepted
+    /// submission carried: its commands were not submitted yet, were dropped,
+    /// or were part of a submission that was refused. A submission is refused
+    /// whole, so the BLAS then holds what the last build that was submitted
+    /// left in it, and is unbuilt if none was.
+    pub fn has_unsubmitted_build(&self) -> bool {
+        self.inner.has_unsubmitted_build()
+    }
+
     /// The device memory this BLAS takes, and the scratch memory a build and
     /// an update of it take, as the device sized them when it was created.
     pub fn sizes(&self) -> crate::AccelerationStructureSizes {

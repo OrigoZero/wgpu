@@ -3703,9 +3703,9 @@ pub struct Blas {
     pub(crate) compacted_state: Mutex<BlasCompactState>,
     /// The shapes of the last encoded and the last submitted build.
     pub(crate) build_state: Mutex<BlasBuildState>,
-    /// Set by `Blas::request_rebuild`: the next build builds the structure
+    /// Asked by `Blas::request_rebuild`: the next build builds the structure
     /// whatever its update mode.
-    pub(crate) rebuild_requested: core::sync::atomic::AtomicBool,
+    pub(crate) rebuild_requests: crate::ray_tracing::RebuildRequests,
 }
 
 /// The shapes of a BLAS's last encoded and last submitted build: an update
@@ -3714,6 +3714,10 @@ pub struct Blas {
 pub(crate) struct BlasBuildState {
     pub encoded: Option<Arc<[crate::ray_tracing::GeometryShape]>>,
     pub submitted: Option<Arc<[crate::ray_tracing::GeometryShape]>>,
+    /// How many builds of the BLAS were encoded.
+    pub encode_count: u64,
+    /// The latest of them an accepted submission carried.
+    pub submitted_encode: u64,
 }
 
 impl Drop for Blas {
@@ -3768,8 +3772,16 @@ impl Blas {
     /// its update mode.
     pub fn request_rebuild(&self) {
         api_log!("Blas::request_rebuild {:?}", self.error_ident());
-        self.rebuild_requested
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        self.rebuild_requests.ask();
+    }
+
+    /// Whether the last build encoded for the BLAS is one no accepted
+    /// submission carried: its commands were not submitted yet, were dropped,
+    /// or were part of a submission that was refused. The BLAS holds what the
+    /// last build that was submitted left in it.
+    pub fn has_unsubmitted_build(&self) -> bool {
+        let state = self.build_state.lock();
+        state.encode_count != state.submitted_encode
     }
 
     pub(crate) fn state(&self) -> Result<&BlasState, InvalidResourceError> {
@@ -3804,7 +3816,7 @@ impl Blas {
             compaction_buffer: None,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
             build_state: Mutex::new(rank::BLAS_BUILD_STATE, Default::default()),
-            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
+            rebuild_requests: Default::default(),
         })
     }
 
@@ -3982,9 +3994,9 @@ pub struct Tlas {
     pub(crate) max_intersection_index: RwLock<Option<u32>>,
     /// Every instance the TLAS was given, and what its instance buffer holds.
     pub(crate) instances: Mutex<crate::tlas_instances::TlasInstances>,
-    /// Set by `Tlas::request_rebuild`: the next build builds the structure
+    /// Asked by `Tlas::request_rebuild`: the next build builds the structure
     /// whatever its update mode.
-    pub(crate) rebuild_requested: core::sync::atomic::AtomicBool,
+    pub(crate) rebuild_requests: crate::ray_tracing::RebuildRequests,
     /// The `label` from the descriptor used to create the resource.
     pub(crate) label: String,
     pub(crate) tracking_data: TrackingData,
@@ -4053,8 +4065,13 @@ impl Tlas {
     /// its update mode.
     pub fn request_rebuild(&self) {
         api_log!("Tlas::request_rebuild {:?}", self.error_ident());
-        self.rebuild_requested
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        self.rebuild_requests.ask();
+    }
+
+    /// Whether the last build encoded for the TLAS is one no accepted
+    /// submission carried, as [`Blas::has_unsubmitted_build`].
+    pub fn has_unsubmitted_build(&self) -> bool {
+        self.instances.lock().has_unsubmitted_build()
     }
 
     pub(crate) fn state(&self) -> Result<&TlasState, InvalidResourceError> {
@@ -4093,7 +4110,7 @@ impl Tlas {
                 rank::TLAS_INSTANCES,
                 crate::tlas_instances::TlasInstances::new(0, 0, 0),
             ),
-            rebuild_requested: core::sync::atomic::AtomicBool::new(false),
+            rebuild_requests: Default::default(),
         })
     }
 }
