@@ -1,7 +1,8 @@
 //! A composite value subscripted with a runtime index is spilled to a
 //! function-local temporary. The value is stored there once, where it is
 //! computed, and every access reads that store: a loop over the composite
-//! stores nothing per iteration.
+//! stores nothing per iteration. A constant is the temporary's initializer and
+//! is never stored.
 
 const OP_TYPE_ARRAY: u32 = 28;
 const OP_TYPE_MATRIX: u32 = 24;
@@ -15,8 +16,12 @@ const STORAGE_CLASS_FUNCTION: u32 = 7;
 
 /// Where each store into a function-local composite temporary stands in its
 /// function: `(function index, inside a loop)`.
+///
+/// `initialized` counts the function-local composite variables that carry an
+/// initializer.
 struct Stores {
     stores: Vec<(usize, bool)>,
+    initialized: usize,
 }
 
 fn spirv(source: &str, entry_point: &str, stage: naga::ShaderStage) -> Vec<u32> {
@@ -58,6 +63,7 @@ fn composite_stores(words: &[u32]) -> Stores {
     let mut composite_pointers = std::collections::HashSet::new();
     let mut composite_variables = std::collections::HashSet::new();
     let mut stores = Vec::new();
+    let mut initialized = 0;
     let mut function = 0usize;
     let mut after_loop = false;
     let mut at = 5;
@@ -80,6 +86,7 @@ fn composite_stores(words: &[u32]) -> Stores {
                     && composite_pointers.contains(&operands[0]) =>
             {
                 composite_variables.insert(operands[1]);
+                initialized += usize::from(operands.len() > 3);
             }
             OP_FUNCTION => {
                 function += 1;
@@ -94,7 +101,10 @@ fn composite_stores(words: &[u32]) -> Stores {
         }
         at += count;
     }
-    Stores { stores }
+    Stores {
+        stores,
+        initialized,
+    }
 }
 
 #[test]
@@ -220,5 +230,42 @@ fn main() -> @location(0) vec4<f32> {
     assert!(
         !stores[0].1,
         "the store stands at the function's entry, before its loop: {stores:?}"
+    );
+}
+
+#[test]
+fn a_constant_array_indexed_at_run_time_is_its_temporary_s_initializer() {
+    let source = r#"
+struct Params { count: u32 }
+@group(0) @binding(0) var<uniform> params: Params;
+
+const TABLE = array<vec2<f32>, 4>(
+    vec2<f32>(1.0, 2.0), vec2<f32>(3.0, 4.0), vec2<f32>(5.0, 6.0), vec2<f32>(7.0, 8.0),
+);
+
+fn tap(at: vec2<f32>, k: u32) -> vec2<f32> {
+    if k == 0u { return at; }
+    let entry = TABLE[k - 1u];
+    return at + entry * f32(k);
+}
+
+@fragment
+fn main() -> @location(0) vec4<f32> {
+    var sum = vec2<f32>(0.0);
+    for (var k = 0u; k < params.count; k = k + 1u) {
+        sum = sum + tap(sum, k) + TABLE[(k + 1u) % 4u];
+    }
+    return vec4<f32>(sum, 0.0, 1.0);
+}
+"#;
+    let found = composite_stores(&spirv(source, "main", naga::ShaderStage::Fragment));
+    assert_eq!(
+        found.stores,
+        [],
+        "nothing stores the constant table to a temporary"
+    );
+    assert_eq!(
+        found.initialized, 2,
+        "the temporary of each function that indexes the table starts out holding it"
     );
 }
