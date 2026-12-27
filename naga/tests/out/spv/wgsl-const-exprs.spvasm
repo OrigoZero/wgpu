@@ -214,8 +214,7 @@ OpFunctionEnd
 %163 = OpVariable  %43  Function %164
 %158 = OpVariable  %159  Function %97
 %161 = OpVariable  %43  Function %162
-%156 = OpVariable  %155  Function
-OpStore %156 %154
+%156 = OpVariable  %155  Function %154
 OpBranch %165
 %165 = OpLabel
 %166 = OpAccessChain  %43  %156 %147

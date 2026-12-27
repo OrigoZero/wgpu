@@ -29,8 +29,7 @@ OpDecorate %11 Location 0
 %13 = OpFunction  %2  None %14
 %10 = OpLabel
 %21 = OpVariable  %22  Function %20
-%19 = OpVariable  %18  Function
-OpStore %19 %17
+%19 = OpVariable  %18  Function %17
 OpBranch %23
 %23 = OpLabel
 %24 = OpLoad  %9  %21

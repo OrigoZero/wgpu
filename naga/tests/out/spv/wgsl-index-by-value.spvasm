@@ -68,8 +68,7 @@ OpFunctionEnd
 %26 = OpFunctionParameter  %3
 %27 = OpFunctionParameter  %3
 %25 = OpLabel
-%38 = OpVariable  %37  Function
-OpStore %38 %36
+%38 = OpVariable  %37  Function %36
 OpBranch %39
 %39 = OpLabel
 %40 = OpAccessChain  %22  %38 %26 %27
@@ -80,8 +79,7 @@ OpFunctionEnd
 %43 = OpFunctionParameter  %3
 %44 = OpFunctionParameter  %3
 %42 = OpLabel
-%55 = OpVariable  %54  Function
-OpStore %55 %53
+%55 = OpVariable  %54  Function %53
 OpBranch %56
 %56 = OpLabel
 %58 = OpAccessChain  %57  %55 %43 %44
@@ -91,8 +89,7 @@ OpFunctionEnd
 %62 = OpFunction  %13  None %63
 %61 = OpFunctionParameter  %6
 %60 = OpLabel
-%66 = OpVariable  %19  Function
-OpStore %66 %65
+%66 = OpVariable  %19  Function %65
 OpBranch %67
 %67 = OpLabel
 %68 = OpAccessChain  %22  %66 %61

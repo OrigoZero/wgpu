@@ -31,8 +31,7 @@ OpExecutionMode %11 LocalSize 1 1 1
 %19 = OpVariable  %20  Function %17
 %21 = OpVariable  %22  Function %18
 %23 = OpVariable  %22  Function %18
-%15 = OpVariable  %14  Function
-OpStore %15 %13
+%15 = OpVariable  %14  Function %13
 OpBranch %24
 %24 = OpLabel
 %27 = OpAccessChain  %25  %19 %26

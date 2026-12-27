@@ -3149,8 +3149,43 @@ impl BlockContext<'_> {
         self.function.stored_at_definition.insert(expr);
     }
 
+    /// The id of the constant `expr` holds, in the layout a function-local
+    /// variable of its type holds it in, or `None` when the constant has no
+    /// such form and has to be stored to the variable.
+    fn constant_for_function_variable(&mut self, expr: Handle<crate::Expression>) -> Option<Word> {
+        let value_id = self.cached[expr];
+        let value_type_id = self.get_expression_type_id(&self.fun_info[expr].ty);
+        let held_type_id = self
+            .writer
+            .variable_type_id(value_type_id, spirv::StorageClass::Function);
+        if held_type_id == value_type_id {
+            Some(value_id)
+        } else {
+            self.writer.implicit_layout_constant(value_id)
+        }
+    }
+
+    /// Put `base`'s value in a function-local temporary, so an access with a
+    /// runtime index can read it through a pointer.
+    ///
+    /// A constant is the temporary's initializer. Every other value is stored.
+    /// NVIDIA's Vulkan driver reads wrong elements from a temporary that has
+    /// no initializer and takes a whole constant array in one `OpStore`, when
+    /// the access stands in a function a loop calls and the compiler inlines.
     fn spill_to_internal_variable(&mut self, base: Handle<crate::Expression>, block: &mut Block) {
         use indexmap::map::Entry;
+
+        // The value was stored where it was computed: the temporary holds it.
+        if self.function.stored_at_definition.contains(&base) {
+            return;
+        }
+
+        // A constant is its temporary's initializer.
+        let initializer = if self.expression_constness.is_const(base) {
+            self.constant_for_function_variable(base)
+        } else {
+            None
+        };
 
         // Make sure we have an internal variable to spill `base` to.
         let spill_variable_id = match self.function.spilled_composites.entry(base) {
@@ -3169,15 +3204,17 @@ impl BlockContext<'_> {
                         pointer_type_id,
                         id,
                         spirv::StorageClass::Function,
-                        None,
+                        initializer,
                     ),
                 });
                 id
             }
         };
 
-        // The value was stored where it was computed: the temporary holds it.
-        if self.function.stored_at_definition.contains(&base) {
+        // The temporary starts out holding the constant, and nothing stores
+        // to it afterwards.
+        if initializer.is_some() {
+            self.function.stored_at_definition.insert(base);
             return;
         }
 
