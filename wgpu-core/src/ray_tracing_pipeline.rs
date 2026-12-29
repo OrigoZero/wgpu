@@ -240,7 +240,6 @@ pub(crate) struct RayTracingPipelineState {
     pub(crate) raw: ManuallyDrop<Box<dyn hal::DynRayTracingPipeline>>,
     pub(crate) layout: Arc<PipelineLayout>,
     pub(crate) shader_binding_data: Arc<ShaderBindingData>,
-    pub(crate) _shader_modules: Vec<Arc<ShaderModule>>,
     pub(crate) intersection_types: Arc<[RayTracingIntersectionType]>,
 }
 
