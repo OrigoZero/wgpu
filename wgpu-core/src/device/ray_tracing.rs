@@ -557,32 +557,15 @@ impl Device {
             })?
         };
 
-        let (shader_modules, intersection_types) = {
-            let mut shader_modules = Vec::new();
-            shader_modules.push(desc.ray_generation.module.clone());
-            shader_modules.push(desc.miss.module.clone());
-            shader_modules.reserve(desc.intersections.len());
-            let mut intersection_types = Vec::with_capacity(desc.intersections.len());
-            for intersection in &desc.intersections {
-                match intersection {
-                    ray_tracing_pipeline::RayTracingIntersectionDescriptor::Triangle {
-                        closest_hit,
-                        any_hit,
-                    } => {
-                        shader_modules.push(closest_hit.module.clone());
-                        if let Some(any) = any_hit {
-                            shader_modules.push(any.module.clone());
-                        }
-                        intersection_types
-                            .push(ray_tracing_pipeline::RayTracingIntersectionType::Triangle);
-                    }
+        let intersection_types: Arc<[_]> = desc
+            .intersections
+            .iter()
+            .map(|intersection| match intersection {
+                ray_tracing_pipeline::RayTracingIntersectionDescriptor::Triangle { .. } => {
+                    ray_tracing_pipeline::RayTracingIntersectionType::Triangle
                 }
-            }
-            (
-                shader_modules,
-                Arc::from(intersection_types.into_boxed_slice()),
-            )
-        };
+            })
+            .collect();
 
         // Won't panic because the length of `desc.intersections` is required to be below 2^24
         // (see `CreateRayTracingPipelineError::TooManyIntersectionGroups`)
@@ -611,7 +594,6 @@ impl Device {
             state: ResourceState::Valid(ray_tracing_pipeline::RayTracingPipelineState {
                 raw: ManuallyDrop::new(raw),
                 layout: pipeline_layout.clone(),
-                _shader_modules: shader_modules,
                 shader_binding_data,
                 intersection_types,
             }),
