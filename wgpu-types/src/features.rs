@@ -91,6 +91,9 @@ mod webgpu_impl {
 
     #[doc(hidden)]
     pub const WEBGPU_FEATURE_TEXTURE_COMPONENT_SWIZZLE: u64 = 1 << 19;
+
+    #[doc(hidden)]
+    pub const WEBGPU_FEATURE_SUBGROUP_SIZE_CONTROL: u64 = 1 << 20;
 }
 
 /// Prefer `From<(FeaturesWGPU, FeaturesWebGPU)>` instead, which protects against swapping
@@ -1601,6 +1604,26 @@ features! {
         #[name("texture-component-swizzle")]
         #[web(allow)]
         const TEXTURE_COMPONENT_SWIZZLE = WEBGPU_FEATURE_TEXTURE_COMPONENT_SWIZZLE;
+
+        /// Allows a compute entry point handed to the implementation as WGSL text to
+        /// state how many invocations each of its subgroups holds
+        /// (`enable subgroup_size_control;` and `@subgroup_size(N)`), a power of two
+        /// between [`AdapterInfo::subgroup_min_size`] and
+        /// [`AdapterInfo::subgroup_max_size`] that divides the first dimension of its
+        /// workgroup. An implementation picks the size of an entry point that states
+        /// none. Requires [`Features::SUBGROUP`].
+        ///
+        /// Supported platforms:
+        /// - WebGPU, where the browser offers `subgroup-size-control`
+        ///
+        /// This is a web only feature: naga parses no such attribute, and no native
+        /// backend reports it.
+        ///
+        /// [`AdapterInfo::subgroup_min_size`]: super::AdapterInfo
+        /// [`AdapterInfo::subgroup_max_size`]: super::AdapterInfo
+        #[name("subgroup-size-control")]
+        #[web(allow)]
+        const SUBGROUP_SIZE_CONTROL = WEBGPU_FEATURE_SUBGROUP_SIZE_CONTROL;
     }
 }
 
