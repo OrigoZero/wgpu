@@ -2571,6 +2571,10 @@ impl super::Instance {
                 phd_capabilities.is_driver(vk::DriverId::ARM_PROPRIETARY)
                     && arm_driver_leaks_timeline_semaphores(&info.driver_info),
             );
+            workarounds.set(
+                super::Workarounds::CLEAR_ARRAY_LAYERS_IN_PARTS,
+                phd_capabilities.is_driver(vk::DriverId::INTEL_OPEN_SOURCE_MESA),
+            );
         };
 
         if let Some(driver) = phd_capabilities.driver {
