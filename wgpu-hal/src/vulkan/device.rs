@@ -1455,10 +1455,11 @@ impl crate::Device for super::Device {
         Ok(super::TextureView {
             raw_texture: texture.raw,
             raw,
-            _layers: layers,
+            layers,
             format: desc.format,
             raw_format,
             base_mip_level: desc.range.base_mip_level,
+            base_array_layer: desc.range.base_array_layer,
             dimension: desc.dimension,
             texture_identity: texture.identity,
             view_identity: identity,

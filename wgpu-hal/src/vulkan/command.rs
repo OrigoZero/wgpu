@@ -152,6 +152,82 @@ impl super::CommandEncoder {
             }
         })
     }
+
+    /// Whether a render pass over `extent` clears `target` in two rectangles under
+    /// [`super::Workarounds::CLEAR_ARRAY_LAYERS_IN_PARTS`]: a target that reaches an array
+    /// layer above the first. A target of a single texel has no smaller rectangle and
+    /// keeps its load operation.
+    fn clears_in_parts(
+        &self,
+        target: &crate::Attachment<'_, super::TextureView>,
+        depth_slice: Option<u32>,
+        extent: wgt::Extent3d,
+    ) -> bool {
+        self.device
+            .workarounds
+            .contains(super::Workarounds::CLEAR_ARRAY_LAYERS_IN_PARTS)
+            && (target.view.base_array_layer > 0
+                || target.view.layers.get() > 1
+                || depth_slice.is_some_and(|slice| slice > 0))
+            && (extent.width > 1 || extent.height > 1)
+    }
+
+    /// Clears `attachments` of the render pass that just began, each in two rectangles
+    /// that cover `extent` between them.
+    fn clear_color_attachments_in_parts(
+        &self,
+        attachments: &[vk::ClearAttachment],
+        extent: wgt::Extent3d,
+    ) {
+        let (first, second) = if extent.height > 1 {
+            let top = extent.height / 2;
+            (
+                vk::Extent2D {
+                    width: extent.width,
+                    height: top,
+                },
+                vk::Offset2D {
+                    x: 0,
+                    y: top as i32,
+                },
+            )
+        } else {
+            let left = extent.width / 2;
+            (
+                vk::Extent2D {
+                    width: left,
+                    height: extent.height,
+                },
+                vk::Offset2D {
+                    x: left as i32,
+                    y: 0,
+                },
+            )
+        };
+        let part = |rect| vk::ClearRect {
+            rect,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let rects = [
+            part(vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent: first,
+            }),
+            part(vk::Rect2D {
+                offset: second,
+                extent: vk::Extent2D {
+                    width: extent.width - second.x as u32,
+                    height: extent.height - second.y as u32,
+                },
+            }),
+        ];
+        unsafe {
+            self.device
+                .raw
+                .cmd_clear_attachments(self.active, attachments, &rects);
+        }
+    }
 }
 
 impl crate::CommandEncoder for super::CommandEncoder {
@@ -955,7 +1031,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
             extent: desc.extent,
         };
 
-        for cat in desc.color_attachments {
+        // The attachments cleared by `clear_color_attachments_in_parts` once the pass began.
+        let mut clears_in_parts =
+            ArrayVec::<vk::ClearAttachment, { crate::MAX_COLOR_ATTACHMENTS }>::new();
+
+        for (color_index, cat) in desc.color_attachments.iter().enumerate() {
             if let Some(cat) = cat.as_ref() {
                 let color_view = if cat.target.view.dimension == wgt::TextureViewDimension::D3 {
                     let key = super::TempTextureViewKey {
@@ -970,15 +1050,33 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     cat.target.view.identified_raw_view()
                 };
 
-                vk_clear_values.push(vk::ClearValue {
+                let clear_value = vk::ClearValue {
                     color: unsafe { cat.make_vk_clear_color() },
-                });
+                };
+                vk_clear_values.push(clear_value);
+                let mut ops = cat.ops;
+                if ops.contains(crate::AttachmentOps::LOAD_CLEAR)
+                    && self.clears_in_parts(&cat.target, cat.depth_slice, desc.extent)
+                {
+                    ops.remove(crate::AttachmentOps::LOAD_CLEAR);
+                    ops.insert(crate::AttachmentOps::LOAD_DONT_CARE);
+                    clears_in_parts.push(vk::ClearAttachment {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        color_attachment: color_index as u32,
+                        clear_value,
+                    });
+                }
                 let color = super::ColorAttachmentKey {
-                    base: cat.target.make_attachment_key(cat.ops),
+                    base: cat.target.make_attachment_key(ops),
                     resolve: cat.resolve_target.as_ref().map(|target| {
-                        target.make_attachment_key(
-                            crate::AttachmentOps::LOAD_CLEAR | crate::AttachmentOps::STORE,
-                        )
+                        // The resolve writes the whole target, so a target the load
+                        // operation may not clear needs no other clear in its place.
+                        let load = if self.clears_in_parts(target, None, desc.extent) {
+                            crate::AttachmentOps::LOAD_DONT_CARE
+                        } else {
+                            crate::AttachmentOps::LOAD_CLEAR
+                        };
+                        target.make_attachment_key(load | crate::AttachmentOps::STORE)
                     }),
                 };
 
@@ -1064,6 +1162,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 vk::SubpassContents::INLINE,
             );
         };
+        if !clears_in_parts.is_empty() {
+            self.clear_color_attachments_in_parts(&clears_in_parts, desc.extent);
+        }
 
         self.bind_point = vk::PipelineBindPoint::GRAPHICS;
 

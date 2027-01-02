@@ -12,6 +12,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         CLEAR_TEXTURE_COMPRESSED_BCN,
         CLEAR_TEXTURE_COMPRESSED_ASTC,
         CLEAR_TEXTURE_COMPRESSED_ETC2,
+        CLEAR_ARRAY_LAYERS_IN_RENDER_PASSES,
     ]);
 }
 
@@ -441,3 +442,77 @@ static CLEAR_TEXTURE_COMPRESSED_ETC2: GpuTestConfiguration = GpuTestConfiguratio
             .expect_fail(FailureCase::backend(wgpu::Backends::GL)),
     )
     .run_async(|ctx| clear_texture_tests(ctx, TEXTURE_FORMATS_ETC2));
+
+/// A render pass over one layer of an array texture clears that layer, all of it and no other,
+/// whatever its size. 900x900 is a size at which an Arrow Lake integrated chip under Mesa never
+/// finishes a fast clear of the last of seven layers; one row and one texel are the sizes that
+/// leave a clear divided in two little to divide.
+#[apply(gpu_test!)]
+static CLEAR_ARRAY_LAYERS_IN_RENDER_PASSES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(TestParameters::default())
+    .run_async(|ctx| async move {
+        // 6 to 0 as half floats.
+        const VALUES: [u16; 7] = [0x4600, 0x4500, 0x4400, 0x4200, 0x4000, 0x3c00, 0];
+        for (width, height) in [(900, 900), (5, 1), (1, 5), (1, 1)] {
+            let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: VALUES.len() as u32,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let mut encoder = ctx.device.create_command_encoder(&Default::default());
+            for layer in 0..VALUES.len() as u32 {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                });
+                let value = f64::from(6 - layer);
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: value,
+                                g: value,
+                                b: value,
+                                a: value,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            let readback = ReadbackBuffers::new(&ctx.device, &texture);
+            readback.copy_from(&ctx.device, &mut encoder, &texture);
+            ctx.queue.submit([encoder.finish()]);
+            let expected: Vec<u8> = VALUES
+                .iter()
+                .flat_map(|value| {
+                    value
+                        .to_le_bytes()
+                        .into_iter()
+                        .cycle()
+                        .take((width * height * 8) as usize)
+                })
+                .collect();
+            readback.assert_buffer_contents(&ctx, &expected).await;
+        }
+    });

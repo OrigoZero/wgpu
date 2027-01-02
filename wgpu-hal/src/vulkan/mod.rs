@@ -622,6 +622,19 @@ bitflags::bitflags!(
         /// [`Fence`]: super::Fence
         /// [`FencePool`]: super::FencePool
         const DISABLE_TIMELINE_SEMAPHORES = 1 << 4;
+        /// Clear the array layers of a color attachment above the first in two
+        /// rectangles, as a draw, instead of through the render pass's load operation.
+        ///
+        /// Mesa's Intel driver clears an attachment a clear covers whole by writing its
+        /// compression metadata alone (a fast clear). On an array layer above the first,
+        /// at some sizes, the chip never finishes that clear, and the kernel resets it
+        /// with the device lost. Observed with Mesa 26.3.2 on an Arrow Lake integrated
+        /// chip: layer 6 of a 7-layer `Rgba16Float` storage texture of 900x900 or 1688x780 hangs
+        /// on its own, while 800x800, 1680x780, 1688x784, a single layer of any size and
+        /// every mip chain measured finish. `vkCmdClearAttachments` over the whole
+        /// attachment takes the same path; a rectangle smaller than the attachment does
+        /// not.
+        const CLEAR_ARRAY_LAYERS_IN_PARTS = 1 << 5;
     }
 );
 
@@ -1137,10 +1150,11 @@ impl Texture {
 pub struct TextureView {
     raw_texture: vk::Image,
     raw: vk::ImageView,
-    _layers: NonZeroU32,
+    layers: NonZeroU32,
     format: wgt::TextureFormat,
     raw_format: vk::Format,
     base_mip_level: u32,
+    base_array_layer: u32,
     dimension: wgt::TextureViewDimension,
     texture_identity: ResourceIdentity<vk::Image>,
     view_identity: ResourceIdentity<vk::ImageView>,
