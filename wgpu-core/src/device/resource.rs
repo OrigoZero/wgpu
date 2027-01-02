@@ -301,6 +301,11 @@ pub struct Device {
     /// submitting) answer [`hal::DeviceError::Lost`] in place of the driver.
     driver_loss_simulated: AtomicBool,
 
+    /// Set by [`Device::simulate_driver_stall`]: the fence value the device
+    /// answers from then on, whatever its queue finishes. [`u64::MAX`] while
+    /// the fence is read from the driver.
+    stalled_fence_value: AtomicU64,
+
     /// Closure to be called on "lose the device". This is invoked directly by
     /// device.lose or by the UserCallbacks returned from maintain when the device
     /// has been destroyed and its queues are empty.
@@ -381,6 +386,7 @@ const _: () = {
             snatchable_lock,
             valid,
             driver_loss_simulated,
+            stalled_fence_value,
             device_lost_closure,
             error_sink,
             trackers,
@@ -419,6 +425,7 @@ const _: () = {
         _check_bound(snatchable_lock);
         _check_bound(valid);
         _check_bound(driver_loss_simulated);
+        _check_bound(stalled_fence_value);
         _check_bound(device_lost_closure);
         _check_bound(error_sink);
         _check_bound(trackers);
@@ -759,6 +766,7 @@ impl Device {
                 snatchable_lock: unsafe { SnatchLock::new(rank::DEVICE_SNATCHABLE_LOCK) },
                 valid: AtomicBool::new(true),
                 driver_loss_simulated: AtomicBool::new(false),
+                stalled_fence_value: AtomicU64::new(u64::MAX),
                 device_lost_closure: Mutex::new(rank::DEVICE_LOST_CLOSURE, None),
                 error_sink: ErrorSink::new(),
                 trackers: Mutex::new(
@@ -922,6 +930,53 @@ impl Device {
     pub fn simulate_driver_loss(&self) {
         api_log!("Device::simulate_driver_loss");
         self.driver_loss_simulated.store(true, Ordering::Release);
+    }
+
+    /// Make the driver go on answering while the queue finishes nothing, as a
+    /// device does whose GPU stopped without a reset: every later read of the
+    /// device's fence answers what it holds now, a wait for more than that
+    /// runs out its time, and no loss is reported. Submissions are still
+    /// taken. [`Device::simulate_driver_loss`] ends it with a loss.
+    ///
+    /// This is how an application exercises the watch it keeps on a device
+    /// that reports nothing.
+    pub fn simulate_driver_stall(&self) -> Result<(), DeviceError> {
+        api_log!("Device::simulate_driver_stall");
+        let value = self
+            .driver_answer(|| unsafe { self.raw().get_fence_value(self.fence.as_ref()) })
+            .map_err(DeviceError::from_hal)?;
+        self.stalled_fence_value.store(value, Ordering::Release);
+        Ok(())
+    }
+
+    /// The submission the device's queue has finished.
+    fn read_fence_value(&self) -> Result<hal::FenceValue, hal::DeviceError> {
+        let stalled_at = self.stalled_fence_value.load(Ordering::Acquire);
+        self.driver_answer(|| {
+            if stalled_at != u64::MAX {
+                return Ok(stalled_at);
+            }
+            unsafe { self.raw().get_fence_value(self.fence.as_ref()) }
+        })
+    }
+
+    /// Wait until the device's queue finished `target`, for `timeout` at most.
+    fn wait_for_fence_value(
+        &self,
+        target: hal::FenceValue,
+        timeout: Option<core::time::Duration>,
+    ) -> Result<bool, hal::DeviceError> {
+        let stalled_at = self.stalled_fence_value.load(Ordering::Acquire);
+        self.driver_answer(|| {
+            if stalled_at != u64::MAX {
+                #[cfg(feature = "std")]
+                if target > stalled_at {
+                    std::thread::sleep(timeout.unwrap_or(core::time::Duration::MAX));
+                }
+                return Ok(target <= stalled_at);
+            }
+            unsafe { self.raw().wait(self.fence.as_ref(), target, timeout) }
+        })
     }
 
     /// `call`'s answer, or [`hal::DeviceError::Lost`] once
@@ -1160,10 +1215,7 @@ impl Device {
                 ),
             };
 
-            let wait_result = self.driver_answer(|| unsafe {
-                self.raw()
-                    .wait(self.fence.as_ref(), target_submission_index, wait_timeout)
-            });
+            let wait_result = self.wait_for_fence_value(target_submission_index, wait_timeout);
 
             match wait_result {
                 Ok(succeeded) => Some(succeeded),
@@ -1178,8 +1230,7 @@ impl Device {
 
         // Get the currently finished submission index. This may be higher than the requested
         // wait, or it may be less than the requested wait if the wait failed.
-        let fence_value_result =
-            self.driver_answer(|| unsafe { self.raw().get_fence_value(self.fence.as_ref()) });
+        let fence_value_result = self.read_fence_value();
         let current_finished_submission = match fence_value_result {
             Ok(fence_value) => fence_value,
             Err(e) => {

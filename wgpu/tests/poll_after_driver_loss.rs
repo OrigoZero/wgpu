@@ -2,6 +2,9 @@
 //! `PollError::DeviceLost`, after the device-lost callback has run with
 //! `DeviceLostReason::Unknown`.
 //!
+//! A device whose driver stalls answers every poll as one that is behind, for
+//! work submitted after the stall, until the loss that ends it.
+//!
 //! It runs on the noop backend: `cargo test -p wgpu --no-default-features
 //! --features std,wgsl,noop --test poll_after_driver_loss`.
 
@@ -102,5 +105,37 @@ fn a_poll_after_a_submission_met_the_loss_answers_it() {
         "the submission loses the device"
     );
 
+    every_poll_answers_the_loss(&device, &lost);
+}
+
+#[test]
+fn a_stalled_device_finishes_nothing_until_it_is_lost() {
+    let (device, queue, lost) = device();
+    device.as_core().unwrap().simulate_driver_stall().unwrap();
+
+    let done = Arc::new(AtomicU32::new(0));
+    queue.submit([]);
+    {
+        let done = done.clone();
+        queue.on_submitted_work_done(move || {
+            done.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    let answer = device.poll(PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_millis(10)),
+    });
+    assert!(
+        matches!(answer, Err(PollError::Timeout)),
+        "a wait on a stalled device runs out its time, not {answer:?}"
+    );
+    device.poll(PollType::Poll).unwrap();
+    assert_eq!(
+        (done.load(Ordering::SeqCst), lost.load(Ordering::SeqCst)),
+        (0, 0),
+        "the work is unfinished and no loss is reported"
+    );
+
+    device.as_core().unwrap().simulate_driver_loss();
     every_poll_answers_the_loss(&device, &lost);
 }
